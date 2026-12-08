@@ -46,6 +46,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../ui/split.js"),
     ),
+    (
+        "/command.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/command.js"),
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +95,13 @@ pub enum Command {
     ResizeSplit(u64, Vec<f32>),
     /// A text field in the shell gained or lost focus.
     TextFocus(bool),
+    OpenCommandBar {
+        new_tab: bool,
+    },
+    /// Where the command bar is, in CSS pixels, or `None` once it closed.
+    OverlayRect(Option<[f64; 4]>),
+    /// Opens what was typed in a new tab.
+    Open(String),
 }
 
 /// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
@@ -185,6 +197,16 @@ impl Command {
             },
             "/unsplit" => Command::Unsplit(id("id")?),
             "/text-focus" => Command::TextFocus(query("on")? == "1"),
+            "/open-command-bar" => Command::OpenCommandBar {
+                new_tab: query("mode").as_deref() == Some("tab"),
+            },
+            "/command-bar" => {
+                let number = |key: &str| query(key)?.parse::<f64>().ok().filter(|v| v.is_finite());
+                Command::OverlayRect((|| {
+                    Some([number("x")?, number("y")?, number("w")?, number("h")?])
+                })())
+            }
+            "/open" => Command::Open(query("to")?),
             "/resize-split" => Command::ResizeSplit(id("id")?, parse_sizes(&query("sizes")?)?),
             _ => return None,
         })
@@ -475,6 +497,21 @@ fn item_name(item: Item) -> &'static str {
     }
 }
 
+/// What `sylph.openCommandBar(...)` gets: whether Enter opens a new tab, the
+/// active tab's URL, and pages visited this session as `(url, title)`.
+pub fn command_bar_json(new_tab: bool, url: &str, history: &[(String, String)]) -> String {
+    let entries: Vec<String> = history
+        .iter()
+        .map(|(url, title)| format!("{{\"url\":{},\"title\":{}}}", quote(url), quote(title)))
+        .collect();
+    format!(
+        "{{\"newTab\":{},\"url\":{},\"history\":[{}]}}",
+        new_tab,
+        quote(url),
+        entries.join(",")
+    )
+}
+
 pub fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -577,6 +614,30 @@ mod tests {
             Some(Command::TextFocus(true))
         );
         assert_eq!(
+            cmd("sylph://cmd/open-command-bar?mode=tab"),
+            Some(Command::OpenCommandBar { new_tab: true })
+        );
+        assert_eq!(
+            cmd("sylph://cmd/open-command-bar"),
+            Some(Command::OpenCommandBar { new_tab: false })
+        );
+        assert_eq!(
+            cmd("sylph://cmd/command-bar?x=10&y=20.5&w=600&h=48"),
+            Some(Command::OverlayRect(Some([10.0, 20.5, 600.0, 48.0])))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/command-bar"),
+            Some(Command::OverlayRect(None))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/command-bar?x=1&y=1&w=inf&h=1"),
+            Some(Command::OverlayRect(None))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/open?to=servo.org"),
+            Some(Command::Open("servo.org".into()))
+        );
+        assert_eq!(
             cmd("sylph://cmd/resize-split?id=2&sizes=0.25,0.75"),
             Some(Command::ResizeSplit(2, vec![0.25, 0.75]))
         );
@@ -603,6 +664,19 @@ mod tests {
             r("javascript:alert(1)")
                 .unwrap()
                 .starts_with("https://duckduckgo.com/")
+        );
+    }
+
+    #[test]
+    fn command_bar_json_lists_history() {
+        let json = command_bar_json(
+            true,
+            "https://a.org/",
+            &[("https://b.org/".into(), "B \"b\"".into())],
+        );
+        assert_eq!(
+            json,
+            "{\"newTab\":true,\"url\":\"https://a.org/\",\"history\":[{\"url\":\"https://b.org/\",\"title\":\"B \\\"b\\\"\"}]}"
         );
     }
 

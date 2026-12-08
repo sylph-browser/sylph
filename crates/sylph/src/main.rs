@@ -19,8 +19,8 @@ use servo::{
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use sylph_layout::{
-    Edge, Frame, Item, Metrics, PlacedBar, Platform, Preset, Rect, Toolbars, arrange, edge_at,
-    panes, peek,
+    Edge, Frame, Metrics, PlacedBar, Platform, Preset, Rect, Toolbars, arrange, edge_at, panes,
+    peek,
 };
 use sylph_tabs::{Place, Strip};
 use url::Url;
@@ -42,6 +42,9 @@ const NEW_TAB: &str = "about:blank";
 /// bar to slide in, and how far past the bar it may wander before it hides.
 const PEEK_REACH: f64 = 6.0;
 const PEEK_MARGIN: f64 = 24.0;
+
+/// How many visited pages the command bar remembers.
+const HISTORY_LIMIT: usize = 500;
 
 /// Where keyboard input goes: the shell, or the active tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +92,10 @@ struct Browser {
     peek: Cell<Option<Edge>>,
     /// Whether a text field in the shell has focus, which keeps a peek open.
     text_focus: Cell<bool>,
+    /// Where the open command bar is drawn over the page, in device pixels.
+    command_bar: Cell<Option<Rect>>,
+    /// Pages visited this session as `(url, title)`, newest first.
+    history: RefCell<Vec<(String, String)>>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
@@ -130,6 +137,13 @@ impl Browser {
 
     fn peek_rects(&self) -> Vec<Rect> {
         self.peek_bars().into_iter().map(|b| b.rect).collect()
+    }
+
+    /// Parts of the shell drawn over the page: peeking bars and the command bar.
+    fn overlay_rects(&self) -> Vec<Rect> {
+        let mut rects = self.peek_rects();
+        rects.extend(self.command_bar.get());
+        rects
     }
 
     fn set_peek(&self, edge: Option<Edge>) {
@@ -355,7 +369,7 @@ impl Browser {
                 blit(&gl, chrome::gl_rect(*rect, size.height));
             }
         }
-        let overlay = self.peek_rects();
+        let overlay = self.overlay_rects();
         if !overlay.is_empty() {
             chrome::overlay(
                 &gl,
@@ -463,27 +477,50 @@ impl Browser {
         self.update_peek();
     }
 
-    fn focus_address(&self) {
-        if self.compact.get() {
-            let edge = self
-                .toolbars
-                .borrow()
-                .bars
-                .iter()
-                .find(|b| b.has(Item::Address))
-                .map(|b| b.edge);
-            if edge.is_some() {
-                self.set_peek(edge);
-            }
-        }
+    /// Opens the command bar. With `new_tab`, what is picked opens in a new tab;
+    /// otherwise it replaces the active page.
+    fn open_command_bar(&self, new_tab: bool) {
+        let script = {
+            let url = self
+                .page()
+                .and_then(|p| p.url())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+            let json = ui::command_bar_json(new_tab, &url, &self.history.borrow());
+            format!("window.sylph && sylph.openCommandBar({json})")
+        };
         self.focus(Target::Shell);
-        self.run_in_shell("window.sylph && sylph.focusAddress()");
+        if let Some(shell) = self.shell() {
+            shell.evaluate_javascript(script, |_| {});
+        }
+    }
+
+    /// Puts a tab's page at the top of the session history.
+    fn remember(&self, webview: &WebView) {
+        let Some(url) = webview
+            .url()
+            .filter(|u| matches!(u.scheme(), "http" | "https" | "file"))
+        else {
+            return;
+        };
+        let title = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|t| t.webview.id() == webview.id())
+            .map(|t| t.title.clone());
+        let Some(title) = title else { return };
+        let url = url.to_string();
+        let mut history = self.history.borrow_mut();
+        history.retain(|(u, _)| *u != url);
+        history.insert(0, (url, title));
+        history.truncate(HISTORY_LIMIT);
     }
 
     /// Which webview is under the pointer, and the pointer in its coordinates.
     fn hit(&self) -> (Hit, DevicePoint) {
         let p = self.pointer.get();
-        let over_bar = self.peek_rects().iter().any(|r| {
+        let over_bar = self.overlay_rects().iter().any(|r| {
             p.x >= r.x as f64
                 && p.x < r.right() as f64
                 && p.y >= r.y as f64
@@ -690,7 +727,7 @@ impl Browser {
     fn new_tab(&self) {
         if let Ok(url) = Url::parse(NEW_TAB) {
             self.open_tab(url);
-            self.focus_address();
+            self.open_command_bar(false);
         }
     }
 
@@ -821,6 +858,24 @@ impl Browser {
                     self.relayout();
                 }
             }
+            Command::OpenCommandBar { new_tab } => self.open_command_bar(new_tab),
+            Command::OverlayRect(rect) => {
+                let scale = self.window.scale_factor();
+                let size = self.window.inner_size();
+                let rect = rect.map(|[x, y, w, h]| {
+                    let px = |v: f64, max: u32| ((v * scale).round().max(0.0) as u32).min(max);
+                    let (x, y) = (px(x, size.width), px(y, size.height));
+                    Rect::new(x, y, px(w, size.width - x), px(h, size.height - y))
+                });
+                self.command_bar.set(rect);
+                self.window.request_redraw();
+            }
+            Command::Open(text) => {
+                if let Some(url) = ui::resolve_input(&text) {
+                    self.open_tab(url);
+                    self.focus(Target::Page);
+                }
+            }
             Command::TextFocus(on) => {
                 self.text_focus.set(on);
                 self.update_peek();
@@ -850,7 +905,7 @@ impl Browser {
             KeyCode::KeyL if ctrl && shift => Some(Command::NextPreset),
             KeyCode::KeyL if ctrl => {
                 if pressed {
-                    self.focus_address();
+                    self.open_command_bar(false);
                 }
                 None
             }
@@ -859,7 +914,7 @@ impl Browser {
             KeyCode::F5 => Some(Command::Reload),
             KeyCode::ArrowLeft if m.alt_key() => Some(Command::Back),
             KeyCode::ArrowRight if m.alt_key() => Some(Command::Forward),
-            KeyCode::KeyT if ctrl => Some(Command::NewTab),
+            KeyCode::KeyT if ctrl => Some(Command::OpenCommandBar { new_tab: true }),
             KeyCode::KeyW | KeyCode::F4 if ctrl => {
                 if pressed {
                     self.close_tab(self.active.get());
@@ -945,6 +1000,7 @@ impl WebViewDelegate for Browser {
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
         let title = title.unwrap_or_default().trim().to_owned();
         self.with_tab(&webview, |t| t.title = title);
+        self.remember(&webview);
         if self.is_active(&webview) {
             self.update_window_title();
         }
@@ -961,6 +1017,7 @@ impl WebViewDelegate for Browser {
 
     fn notify_url_changed(&self, webview: WebView, _: Url) {
         if self.tab_index(&webview).is_some() {
+            self.remember(&webview);
             self.push_state();
         }
     }
@@ -1116,6 +1173,8 @@ impl App {
             compact: Cell::new(false),
             peek: Cell::new(None),
             text_focus: Cell::new(false),
+            command_bar: Cell::new(None),
+            history: RefCell::new(Vec::new()),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),

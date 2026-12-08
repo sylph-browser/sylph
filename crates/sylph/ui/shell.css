@@ -178,7 +178,7 @@ button.icon svg { width: 17px; height: 17px; }
 
 .tab.active { background: #fff; box-shadow: var(--sh-2); }
 
-.tab .favicon, .essential .favicon {
+.tab .favicon, .essential .favicon, .command-item .favicon {
   display: grid;
   place-items: center;
   flex: none;
@@ -460,3 +460,34 @@ button.icon svg { width: 17px; height: 17px; }
 .bar.peek.right { box-shadow: inset 1px 0 0 var(--edge); }
 .bar.peek.top { box-shadow: inset 0 -1px 0 var(--edge); }
 .bar.peek.bottom { box-shadow: inset 0 1px 0 var(--edge); }
+
+/* Command bar */
+.command-bar {
+  position: absolute;
+  z-index: 20;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.command-field { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 18px; color: var(--faint); }
+.command-field svg { width: 18px; height: 18px; flex: none; }
+.command-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 15px var(--font);
+}
+.command-list { display: flex; flex-direction: column; gap: 2px; padding: 6px; border-top: 1px solid var(--edge); }
+.command-list[hidden] { display: none; }
+.command-item { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 10px; }
+.command-item.selected { background: var(--accent-soft); }
+.command-item .favicon { width: 22px; height: 22px; font-size: 10px; }
+.command-icon { display: grid; place-items: center; flex: none; width: 22px; height: 22px; color: var(--muted); }
+.command-icon svg { width: 16px; height: 16px; }
+.command-item.selected .command-icon { color: var(--accent); }
+.command-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.command-detail { flex: none; max-width: 40%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); font-size: 12px; }

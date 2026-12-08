@@ -90,7 +90,7 @@ impl Handler {
         }
     }
 
-    fn from_shell(&self, request: &Request) -> bool {
+    fn is_from_shell(&self, request: &Request) -> bool {
         self.shell.get().is_some() && request.target_webview_id.as_ref() == self.shell.get()
     }
 }
@@ -109,7 +109,7 @@ impl ProtocolHandler for Handler {
                 .iter()
                 .find(|(path, _, _)| *path == url.path())
                 .map(|(_, mime, bytes)| (*mime, bytes.to_vec())),
-            Some("cmd") if self.from_shell(request) => Command::parse(&url).map(|command| {
+            Some("cmd") if self.is_from_shell(request) => Command::parse(&url).map(|command| {
                 if let Ok(sender) = self.commands.lock() {
                     let _ = sender.send(command);
                 }

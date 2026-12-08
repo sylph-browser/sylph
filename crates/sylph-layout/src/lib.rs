@@ -84,21 +84,29 @@ impl Platform {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
+    /// Tabs in a sidebar, address field in a bar on top.
     #[default]
-    SidebarAndSearch,
-    SidebarOnly,
+    Breeze,
+    /// Everything in one sidebar.
+    Drift,
+    /// Tab strip and address bar across the top.
     Classic,
-    Minimal,
-    RightHanded,
+    /// Only the address bar.
+    Calm,
+    /// Breeze with the sidebar on the right.
+    Mirror,
+    /// Tabs on the left, address on top, extensions and downloads at the bottom.
+    Layers,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 5] = [
-        Preset::SidebarAndSearch,
-        Preset::SidebarOnly,
+    pub const ALL: [Preset; 6] = [
+        Preset::Breeze,
+        Preset::Drift,
         Preset::Classic,
-        Preset::Minimal,
-        Preset::RightHanded,
+        Preset::Calm,
+        Preset::Mirror,
+        Preset::Layers,
     ];
 
     pub fn next(self) -> Preset {
@@ -108,18 +116,30 @@ impl Preset {
 
     pub fn name(self) -> &'static str {
         match self {
-            Preset::SidebarAndSearch => "Sidebar and search bar",
-            Preset::SidebarOnly => "Sidebar only",
-            Preset::Classic => "Classic top bar",
-            Preset::Minimal => "Minimal",
-            Preset::RightHanded => "Right-handed",
+            Preset::Breeze => "Breeze",
+            Preset::Drift => "Drift",
+            Preset::Classic => "Classic",
+            Preset::Calm => "Calm",
+            Preset::Mirror => "Mirror",
+            Preset::Layers => "Layers",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Preset::Breeze => "Tabs on the side, address on top",
+            Preset::Drift => "Everything in the sidebar",
+            Preset::Classic => "Tabs and address across the top",
+            Preset::Calm => "Just the address bar",
+            Preset::Mirror => "Sidebar on the right",
+            Preset::Layers => "Bars on three edges",
         }
     }
 
     pub fn toolbars(self, platform: Platform) -> Toolbars {
         use Item::*;
         let bars = match self {
-            Preset::SidebarAndSearch => vec![
+            Preset::Breeze => vec![
                 Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
                 Bar::new(
                     Edge::Top,
@@ -127,11 +147,11 @@ impl Preset {
                     [SidebarToggle, Navigation, Address, Extensions, Downloads],
                 ),
             ],
-            Preset::SidebarOnly => vec![Bar::new(
+            Preset::Drift => vec![Bar::new(
                 Edge::Left,
                 248.0,
                 [
-                    Navigation, Address, Essentials, Tabs, Workspaces, Extensions,
+                    Workspaces, Navigation, Address, Essentials, Tabs, Extensions,
                 ],
             )],
             Preset::Classic => vec![
@@ -142,14 +162,19 @@ impl Preset {
                     [Navigation, Address, Extensions, Downloads],
                 ),
             ],
-            Preset::Minimal => vec![Bar::new(Edge::Top, 40.0, [Navigation, Address])],
-            Preset::RightHanded => vec![
+            Preset::Calm => vec![Bar::new(Edge::Top, 40.0, [Navigation, Address])],
+            Preset::Mirror => vec![
                 Bar::new(Edge::Right, 248.0, [Workspaces, Essentials, Tabs]),
                 Bar::new(
                     Edge::Top,
                     44.0,
                     [Navigation, Address, Extensions, Downloads, SidebarToggle],
                 ),
+            ],
+            Preset::Layers => vec![
+                Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(Edge::Top, 44.0, [SidebarToggle, Navigation, Address]),
+                Bar::new(Edge::Bottom, 32.0, [Spacer, Extensions, Downloads]),
             ],
         };
         let mut toolbars = Toolbars { bars };
@@ -391,7 +416,7 @@ mod tests {
 
     #[test]
     fn sidebar_with_search_puts_top_bar_beside_sidebar() {
-        let f = frame(Preset::SidebarAndSearch);
+        let f = frame(Preset::Breeze);
         let side = &f.bars.iter().find(|b| b.edge == Edge::Left).unwrap().rect;
         let top = &f.bars.iter().find(|b| b.edge == Edge::Top).unwrap().rect;
         assert_eq!(side.height, 800);
@@ -408,16 +433,26 @@ mod tests {
     }
 
     #[test]
+    fn layers_uses_three_edges() {
+        let f = frame(Preset::Layers);
+        let bottom = f.bars.iter().find(|b| b.edge == Edge::Bottom).unwrap();
+        let side = f.bars.iter().find(|b| b.edge == Edge::Left).unwrap();
+        assert_eq!(bottom.rect.bottom(), 800);
+        assert_eq!(bottom.rect.x, side.rect.right());
+        assert!(f.content.bottom() <= bottom.rect.y);
+    }
+
+    #[test]
     fn right_handed_sidebar_is_on_the_right() {
-        let f = frame(Preset::RightHanded);
+        let f = frame(Preset::Mirror);
         let side = f.bars.iter().find(|b| b.edge == Edge::Right).unwrap();
         assert_eq!(side.rect.right(), 1280);
     }
 
     #[test]
     fn window_controls_follow_the_platform() {
-        let win = Preset::SidebarAndSearch.toolbars(Platform::Windows);
-        let mac = Preset::SidebarAndSearch.toolbars(Platform::MacOs);
+        let win = Preset::Breeze.toolbars(Platform::Windows);
+        let mac = Preset::Breeze.toolbars(Platform::MacOs);
         let top = |t: &Toolbars| t.bars.iter().find(|b| b.edge == Edge::Top).unwrap().clone();
         assert_eq!(top(&win).items.last(), Some(&Item::WindowControls));
         assert_eq!(top(&mac).items.first(), Some(&Item::WindowControls));
@@ -434,13 +469,13 @@ mod tests {
 
     #[test]
     fn sidebar_only_hosts_controls_in_the_sidebar() {
-        let mac = Preset::SidebarOnly.toolbars(Platform::MacOs);
+        let mac = Preset::Drift.toolbars(Platform::MacOs);
         assert_eq!(mac.bars[0].items[0], Item::WindowControls);
     }
 
     #[test]
     fn items_move_between_bars() {
-        let mut t = Preset::SidebarAndSearch.toolbars(Platform::Windows);
+        let mut t = Preset::Breeze.toolbars(Platform::Windows);
         assert!(t.move_item(Item::Address, 0, 0));
         assert_eq!(t.bars[0].items[0], Item::Address);
         assert!(!t.bars[1].has(Item::Address));
@@ -450,7 +485,7 @@ mod tests {
 
     #[test]
     fn compact_keeps_only_the_address_bar() {
-        let t = Preset::SidebarAndSearch.toolbars(Platform::Windows);
+        let t = Preset::Breeze.toolbars(Platform::Windows);
         let f = arrange(&t, true, 1280, 800, &Metrics::default());
         assert_eq!(f.bars.len(), 1);
         assert_eq!(f.bars[0].edge, Edge::Top);
@@ -477,7 +512,7 @@ mod tests {
 
     #[test]
     fn metrics_scale_with_display() {
-        let t = Preset::SidebarOnly.toolbars(Platform::Windows);
+        let t = Preset::Drift.toolbars(Platform::Windows);
         let f = arrange(&t, false, 2560, 1600, &Metrics::default().scaled(2.0));
         assert_eq!(f.bars[0].rect.width, 496);
     }

@@ -14,18 +14,30 @@ sylph is an open-source desktop web browser written in Rust and built to run on 
 
 ## What it does today
 
-On `main`, sylph is the window shell. It opens a native window with [winit](https://github.com/rust-windowing/winit) and draws the browser chrome in software around a plain white page area. The shell has three layouts:
+sylph opens one window with one tab. The page is rendered by Servo. The browser interface around it is HTML and CSS, drawn by a second Servo webview and served from an internal `sylph://` scheme, so it can be restyled like a web page.
 
-- sidebar on the left, with vertical tabs like Zen or Arc
-- sidebar on the right
-- a tab strip and toolbar across the top, like Chrome
+Toolbars sit on any edge of the window and can be combined. Six presets set them up:
+
+| Preset | Arrangement |
+| --- | --- |
+| Breeze | Tabs on the side, address on top (default) |
+| Drift | Everything in the sidebar |
+| Classic | Tabs and address across the top |
+| Calm | Just the address bar |
+| Mirror | Sidebar on the right |
+| Layers | Tabs on the left, address on top, extensions and downloads at the bottom |
+
+The address field takes a URL, a bare host such as `servo.org`, or a search, which goes to DuckDuckGo. The first command-line argument is the start page.
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Shift+L` | Switch to the next layout |
-| `Ctrl+Alt+S` | Toggle compact mode, which hides the sidebar so the page gets the whole window |
+| `Ctrl+L` | Focus the address field (`Esc` goes back to the page) |
+| `Ctrl+R`, `F5` | Reload |
+| `Alt+Left`, `Alt+Right` | Back, forward |
+| `Ctrl+Shift+L` | Switch to the next preset |
+| `Ctrl+Alt+S` | Compact mode: only the bar with the address field stays |
 
-Embedding Servo in the page area is in progress on the [`engine-servo`](https://github.com/sylph-browser/sylph/tree/engine-servo) branch. The [project board](https://github.com/orgs/sylph-browser/projects/1) tracks what is being worked on.
+The [project board](https://github.com/orgs/sylph-browser/projects/1) tracks what is being worked on.
 
 ## Building from source
 
@@ -49,8 +61,9 @@ cargo test --workspace
 
 | Path | Contents |
 | --- | --- |
-| `crates/sylph` | The browser binary: window, input and drawing |
-| `crates/sylph-layout` | Pure layout code that places the sidebar, toolbar and page for each layout, with unit tests |
+| `crates/sylph` | The browser binary: window, Servo webviews, input routing and the `sylph://` scheme |
+| `crates/sylph/ui` | The browser interface in HTML, CSS and JavaScript |
+| `crates/sylph-layout` | Toolbars, presets and window layout, with unit tests |
 | `assets/brand` | Logo, icon and wordmark in SVG, plus PNG and ICO exports |
 
 ## Contributing

@@ -6,7 +6,18 @@
 <link rel="stylesheet" href="shell.css">
 </head>
 <body>
-<div id="page-frame"></div>
+<div id="page-frame">
+  <div id="crash" role="alert" hidden>
+    <div class="mark"></div>
+    <h1>This tab crashed</h1>
+    <p>Something went wrong while showing <span class="where"></span>. Your other tabs are fine.</p>
+    <button class="primary" type="button">Reload</button>
+    <details>
+      <summary>Details</summary>
+      <pre class="reason"></pre>
+    </details>
+  </div>
+</div>
 <div id="bars"></div>
 <script src="shell.js"></script>
 </body>

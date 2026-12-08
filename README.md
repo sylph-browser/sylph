@@ -14,7 +14,7 @@ sylph is an open-source desktop web browser written in Rust and built to run on 
 
 ## What it does today
 
-sylph opens one window with one tab. The page is rendered by Servo. The browser interface around it is HTML and CSS, drawn by a second Servo webview and served from an internal `sylph://` scheme, so it can be restyled like a web page.
+sylph opens one window with tabs. Each tab is its own Servo webview; background tabs are hidden, so Servo stops animating them, and a tab that crashes shows a crash page with a reload button while the other tabs keep running. Links that open a new window open as a new tab. The browser interface around it is HTML and CSS, drawn by a second Servo webview and served from an internal `sylph://` scheme, so it can be restyled like a web page.
 
 Toolbars sit on any edge of the window and can be combined. Six presets set them up:
 
@@ -34,6 +34,10 @@ The address field takes a URL, a bare host such as `servo.org`, or a search, whi
 | `Ctrl+L` | Focus the address field (`Esc` goes back to the page) |
 | `Ctrl+R`, `F5` | Reload |
 | `Alt+Left`, `Alt+Right` | Back, forward |
+| `Ctrl+T` | New tab |
+| `Ctrl+W` | Close the tab (closing the last one closes the window) |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next, previous tab (also `Ctrl+PageDown`, `Ctrl+PageUp`) |
+| `Ctrl+1` to `Ctrl+8`, `Ctrl+9` | Go to that tab, or to the last tab |
 | `Ctrl+Shift+L` | Switch to the next preset |
 | `Ctrl+Alt+S` | Compact mode: only the bar with the address field stays |
 

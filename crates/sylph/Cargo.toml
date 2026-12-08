@@ -12,5 +12,6 @@ winit.workspace = true
 servo.workspace = true
 euclid.workspace = true
 url.workspace = true
+http.workspace = true
 glow.workspace = true
 rustls.workspace = true

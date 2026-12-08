@@ -7371,6 +7371,7 @@ version = "0.1.0"
 dependencies = [
  "euclid",
  "glow",
+ "http",
  "rustls",
  "servo",
  "sylph-layout",

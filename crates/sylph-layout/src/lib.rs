@@ -1,33 +1,227 @@
-//! Splits a browser window into chrome and content for each supported layout.
+//! Splits a browser window into toolbars and page content.
+//!
+//! Toolbars sit on any window edge and can be combined freely, e.g. a tab
+//! sidebar on the left plus an address bar on top. [`Preset`] provides the
+//! starting points offered during setup.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Layout {
-    /// Vertical tabs on the left, like Zen or Arc.
-    #[default]
-    SidebarLeft,
-    /// Vertical tabs on the right.
-    SidebarRight,
-    /// A tab strip and toolbar across the top, like Chrome.
-    TopBar,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
-impl Layout {
-    pub const ALL: [Layout; 3] = [Layout::SidebarLeft, Layout::SidebarRight, Layout::TopBar];
+impl Edge {
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
 
-    pub fn next(self) -> Layout {
-        match self {
-            Layout::SidebarLeft => Layout::SidebarRight,
-            Layout::SidebarRight => Layout::TopBar,
-            Layout::TopBar => Layout::SidebarLeft,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Item {
+    WindowControls,
+    SidebarToggle,
+    Navigation,
+    Address,
+    Tabs,
+    Essentials,
+    Workspaces,
+    Extensions,
+    Downloads,
+    Spacer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub edge: Edge,
+    /// Width for side bars, height for top and bottom bars, in logical pixels.
+    pub size: f64,
+    pub items: Vec<Item>,
+}
+
+impl Bar {
+    pub fn new(edge: Edge, size: f64, items: impl Into<Vec<Item>>) -> Bar {
+        Bar {
+            edge,
+            size,
+            items: items.into(),
         }
+    }
+
+    pub fn has(&self, item: Item) -> bool {
+        self.items.contains(&item)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+impl Platform {
+    pub fn current() -> Platform {
+        if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else if cfg!(target_os = "windows") {
+            Platform::Windows
+        } else {
+            Platform::Linux
+        }
+    }
+
+    /// Window controls always sit at the window edge: far left on macOS,
+    /// far right everywhere else.
+    pub fn controls_edge(self) -> Edge {
+        match self {
+            Platform::MacOs => Edge::Left,
+            Platform::Windows | Platform::Linux => Edge::Right,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    /// Tabs in a sidebar, address field in a bar on top.
+    #[default]
+    Breeze,
+    /// Everything in one sidebar.
+    Drift,
+    /// Tab strip and address bar across the top.
+    Classic,
+    /// Only the address bar.
+    Calm,
+    /// Breeze with the sidebar on the right.
+    Mirror,
+    /// Tabs on the left, address on top, extensions and downloads at the bottom.
+    Layers,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 6] = [
+        Preset::Breeze,
+        Preset::Drift,
+        Preset::Classic,
+        Preset::Calm,
+        Preset::Mirror,
+        Preset::Layers,
+    ];
+
+    pub fn next(self) -> Preset {
+        let i = Preset::ALL.iter().position(|p| *p == self).unwrap_or(0);
+        Preset::ALL[(i + 1) % Preset::ALL.len()]
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Layout::SidebarLeft => "sidebar-left",
-            Layout::SidebarRight => "sidebar-right",
-            Layout::TopBar => "top-bar",
+            Preset::Breeze => "Breeze",
+            Preset::Drift => "Drift",
+            Preset::Classic => "Classic",
+            Preset::Calm => "Calm",
+            Preset::Mirror => "Mirror",
+            Preset::Layers => "Layers",
         }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Preset::Breeze => "Tabs on the side, address on top",
+            Preset::Drift => "Everything in the sidebar",
+            Preset::Classic => "Tabs and address across the top",
+            Preset::Calm => "Just the address bar",
+            Preset::Mirror => "Sidebar on the right",
+            Preset::Layers => "Bars on three edges",
+        }
+    }
+
+    pub fn toolbars(self, platform: Platform) -> Toolbars {
+        use Item::*;
+        let bars = match self {
+            Preset::Breeze => vec![
+                Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(
+                    Edge::Top,
+                    44.0,
+                    [SidebarToggle, Navigation, Address, Extensions, Downloads],
+                ),
+            ],
+            Preset::Drift => vec![Bar::new(
+                Edge::Left,
+                248.0,
+                [
+                    Workspaces, Navigation, Address, Essentials, Tabs, Extensions,
+                ],
+            )],
+            Preset::Classic => vec![
+                Bar::new(Edge::Top, 40.0, [Tabs]),
+                Bar::new(
+                    Edge::Top,
+                    44.0,
+                    [Navigation, Address, Extensions, Downloads],
+                ),
+            ],
+            Preset::Calm => vec![Bar::new(Edge::Top, 40.0, [Navigation, Address])],
+            Preset::Mirror => vec![
+                Bar::new(Edge::Right, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(
+                    Edge::Top,
+                    44.0,
+                    [Navigation, Address, Extensions, Downloads, SidebarToggle],
+                ),
+            ],
+            Preset::Layers => vec![
+                Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(Edge::Top, 44.0, [SidebarToggle, Navigation, Address]),
+                Bar::new(Edge::Bottom, 32.0, [Spacer, Extensions, Downloads]),
+            ],
+        };
+        let mut toolbars = Toolbars { bars };
+        toolbars.place_window_controls(platform);
+        toolbars
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Toolbars {
+    pub bars: Vec<Bar>,
+}
+
+impl Toolbars {
+    /// Puts the window controls at the platform's edge of the topmost bar that
+    /// reaches that edge, and removes them from everywhere else.
+    pub fn place_window_controls(&mut self, platform: Platform) {
+        for bar in &mut self.bars {
+            bar.items.retain(|i| *i != Item::WindowControls);
+        }
+        let edge = platform.controls_edge();
+        let host = self
+            .bars
+            .iter()
+            .position(|b| b.edge == Edge::Top)
+            .or_else(|| self.bars.iter().position(|b| b.edge == edge))
+            .or_else(|| (!self.bars.is_empty()).then_some(0));
+        if let Some(i) = host {
+            let items = &mut self.bars[i].items;
+            match edge {
+                Edge::Left => items.insert(0, Item::WindowControls),
+                _ => items.push(Item::WindowControls),
+            }
+        }
+    }
+
+    /// Moves `item` into bar `to` at `index`, taking it out of whichever bar held it.
+    pub fn move_item(&mut self, item: Item, to: usize, index: usize) -> bool {
+        if to >= self.bars.len() || item == Item::WindowControls {
+            return false;
+        }
+        for bar in &mut self.bars {
+            bar.items.retain(|i| *i != item);
+        }
+        let items = &mut self.bars[to].items;
+        items.insert(index.min(items.len()), item);
+        true
     }
 }
 
@@ -62,12 +256,9 @@ impl Rect {
     }
 }
 
-/// Sizes in logical pixels; [`Metrics::scaled`] converts them for the display.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
-    pub sidebar_width: f64,
-    pub tab_strip_height: f64,
-    pub toolbar_height: f64,
+    pub scale: f64,
     pub gap: f64,
     pub corner_radius: f64,
 }
@@ -75,9 +266,7 @@ pub struct Metrics {
 impl Default for Metrics {
     fn default() -> Metrics {
         Metrics {
-            sidebar_width: 248.0,
-            tab_strip_height: 40.0,
-            toolbar_height: 44.0,
+            scale: 1.0,
             gap: 8.0,
             corner_radius: 10.0,
         }
@@ -87,76 +276,98 @@ impl Default for Metrics {
 impl Metrics {
     pub fn scaled(&self, scale: f64) -> Metrics {
         Metrics {
-            sidebar_width: self.sidebar_width * scale,
-            tab_strip_height: self.tab_strip_height * scale,
-            toolbar_height: self.toolbar_height * scale,
+            scale: self.scale * scale,
             gap: self.gap * scale,
             corner_radius: self.corner_radius * scale,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedBar {
+    pub index: usize,
+    pub edge: Edge,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
-    pub sidebar: Option<Rect>,
-    pub tab_strip: Option<Rect>,
-    pub toolbar: Option<Rect>,
+    pub bars: Vec<PlacedBar>,
     pub content: Rect,
 }
 
-/// Lays out a `width` x `height` window. In compact mode the sidebar is hidden
-/// and the page gets the whole window, the way Zen's compact mode works.
-pub fn arrange(layout: Layout, compact: bool, width: u32, height: u32, metrics: &Metrics) -> Frame {
-    let px = |v: f64| v.round().max(0.0) as u32;
-    let gap = px(metrics.gap).min(width / 4).min(height / 4);
+/// Lays out a `width` x `height` window. Side bars take the full height,
+/// top and bottom bars span the space between them and stack in order.
+/// Compact mode keeps only bars with the address field, so the page gets
+/// as much room as possible.
+pub fn arrange(
+    toolbars: &Toolbars,
+    compact: bool,
+    width: u32,
+    height: u32,
+    metrics: &Metrics,
+) -> Frame {
+    let px = |v: f64| (v * metrics.scale).round().max(0.0) as u32;
+    let (mut left, mut right, mut top, mut bottom) = (0u32, width, 0u32, height);
+    let mut placed = Vec::new();
 
-    if compact && layout != Layout::TopBar {
-        return Frame {
-            sidebar: None,
-            tab_strip: None,
-            toolbar: None,
-            content: Rect::new(0, 0, width, height),
+    let visible = toolbars
+        .bars
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| !compact || b.has(Item::Address));
+
+    let (side, flat): (Vec<_>, Vec<_>) = visible.partition(|(_, b)| b.edge.is_vertical());
+    for (index, bar) in side.into_iter().chain(flat) {
+        let free_w = right - left;
+        let free_h = bottom - top;
+        let rect = match bar.edge {
+            Edge::Left => {
+                let w = px(bar.size).min(free_w / 2);
+                left += w;
+                Rect::new(left - w, top, w, free_h)
+            }
+            Edge::Right => {
+                let w = px(bar.size).min(free_w / 2);
+                right -= w;
+                Rect::new(right, top, w, free_h)
+            }
+            Edge::Top => {
+                let h = px(bar.size).min(free_h / 2);
+                top += h;
+                Rect::new(left, top - h, free_w, h)
+            }
+            Edge::Bottom => {
+                let h = px(bar.size).min(free_h / 2);
+                bottom -= h;
+                Rect::new(left, bottom, free_w, h)
+            }
         };
+        placed.push(PlacedBar {
+            index,
+            edge: bar.edge,
+            rect,
+        });
     }
 
-    match layout {
-        Layout::SidebarLeft | Layout::SidebarRight => {
-            let sidebar_width = px(metrics.sidebar_width).min(width / 2);
-            let content_width = width.saturating_sub(sidebar_width + gap);
-            let content_height = height.saturating_sub(2 * gap);
-            let (sidebar_x, content_x) = if layout == Layout::SidebarLeft {
-                (0, sidebar_width)
-            } else {
-                (content_width + gap, gap)
-            };
-            Frame {
-                sidebar: Some(Rect::new(sidebar_x, 0, sidebar_width, height)),
-                tab_strip: None,
-                toolbar: None,
-                content: Rect::new(content_x, gap, content_width, content_height),
-            }
-        }
-        Layout::TopBar => {
-            let strip = if compact {
-                0
-            } else {
-                px(metrics.tab_strip_height)
-            };
-            let toolbar = px(metrics.toolbar_height);
-            let chrome = (strip + toolbar).min(height / 2);
-            let strip = strip.min(chrome);
-            Frame {
-                sidebar: None,
-                tab_strip: (strip > 0).then(|| Rect::new(0, 0, width, strip)),
-                toolbar: Some(Rect::new(0, strip, width, chrome - strip)),
-                content: Rect::new(
-                    gap,
-                    chrome,
-                    width.saturating_sub(2 * gap),
-                    height.saturating_sub(chrome + gap),
-                ),
-            }
-        }
+    let content = if placed.is_empty() {
+        Rect::new(0, 0, width, height)
+    } else {
+        let gap = px(metrics.gap / metrics.scale.max(f64::EPSILON))
+            .min((right - left) / 4)
+            .min((bottom - top) / 4);
+        let edge_gap = |touching: bool| if touching { 0 } else { gap };
+        let has = |e: Edge| placed.iter().any(|b| b.edge == e);
+        let l = left + edge_gap(has(Edge::Left));
+        let r = right - edge_gap(has(Edge::Right));
+        let t = top + edge_gap(has(Edge::Top));
+        let b = bottom - gap;
+        Rect::new(l, t, r.saturating_sub(l), b.saturating_sub(t))
+    };
+
+    Frame {
+        bars: placed,
+        content,
     }
 }
 
@@ -168,67 +379,141 @@ mod tests {
         a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
     }
 
+    fn frame(preset: Preset) -> Frame {
+        arrange(
+            &preset.toolbars(Platform::Windows),
+            false,
+            1280,
+            800,
+            &Metrics::default(),
+        )
+    }
+
     #[test]
-    fn next_cycles_through_all_layouts() {
-        let mut layout = Layout::default();
-        for _ in 0..Layout::ALL.len() {
-            layout = layout.next();
+    fn next_cycles_through_all_presets() {
+        let mut p = Preset::default();
+        for _ in 0..Preset::ALL.len() {
+            p = p.next();
         }
-        assert_eq!(layout, Layout::default());
+        assert_eq!(p, Preset::default());
     }
 
     #[test]
-    fn sidebar_and_content_never_overlap() {
-        for layout in [Layout::SidebarLeft, Layout::SidebarRight] {
-            let frame = arrange(layout, false, 1280, 800, &Metrics::default());
-            let sidebar = frame.sidebar.unwrap();
-            assert!(!overlaps(sidebar, frame.content), "{layout:?}");
-            assert!(frame.content.right() <= 1280);
+    fn bars_and_content_never_overlap() {
+        for preset in Preset::ALL {
+            let f = frame(preset);
+            for bar in &f.bars {
+                assert!(!overlaps(bar.rect, f.content), "{preset:?} {bar:?}");
+                for other in &f.bars {
+                    if other != bar {
+                        assert!(!overlaps(bar.rect, other.rect), "{preset:?}");
+                    }
+                }
+            }
+            assert!(f.content.right() <= 1280 && f.content.bottom() <= 800);
         }
     }
 
     #[test]
-    fn sidebar_side_follows_layout() {
-        let m = Metrics::default();
-        let left = arrange(Layout::SidebarLeft, false, 1280, 800, &m);
-        let right = arrange(Layout::SidebarRight, false, 1280, 800, &m);
-        assert_eq!(left.sidebar.unwrap().x, 0);
-        assert_eq!(right.sidebar.unwrap().right(), 1280);
-        assert_eq!(left.content.width, right.content.width);
+    fn sidebar_with_search_puts_top_bar_beside_sidebar() {
+        let f = frame(Preset::Breeze);
+        let side = &f.bars.iter().find(|b| b.edge == Edge::Left).unwrap().rect;
+        let top = &f.bars.iter().find(|b| b.edge == Edge::Top).unwrap().rect;
+        assert_eq!(side.height, 800);
+        assert_eq!(top.x, side.right());
+        assert_eq!(top.right(), 1280);
+        assert_eq!(f.content.y, top.bottom());
     }
 
     #[test]
-    fn top_bar_stacks_strip_toolbar_content() {
-        let frame = arrange(Layout::TopBar, false, 1280, 800, &Metrics::default());
-        let strip = frame.tab_strip.unwrap();
-        let toolbar = frame.toolbar.unwrap();
-        assert_eq!(strip.bottom(), toolbar.y);
-        assert_eq!(toolbar.bottom(), frame.content.y);
-        assert!(frame.sidebar.is_none());
+    fn classic_stacks_two_top_bars() {
+        let f = frame(Preset::Classic);
+        assert_eq!(f.bars[0].rect.bottom(), f.bars[1].rect.y);
+        assert_eq!(f.content.y, f.bars[1].rect.bottom());
     }
 
     #[test]
-    fn compact_gives_page_the_whole_window() {
-        let frame = arrange(Layout::SidebarRight, true, 1280, 800, &Metrics::default());
-        assert_eq!(frame.content, Rect::new(0, 0, 1280, 800));
-        assert!(frame.sidebar.is_none());
+    fn layers_uses_three_edges() {
+        let f = frame(Preset::Layers);
+        let bottom = f.bars.iter().find(|b| b.edge == Edge::Bottom).unwrap();
+        let side = f.bars.iter().find(|b| b.edge == Edge::Left).unwrap();
+        assert_eq!(bottom.rect.bottom(), 800);
+        assert_eq!(bottom.rect.x, side.rect.right());
+        assert!(f.content.bottom() <= bottom.rect.y);
+    }
+
+    #[test]
+    fn right_handed_sidebar_is_on_the_right() {
+        let f = frame(Preset::Mirror);
+        let side = f.bars.iter().find(|b| b.edge == Edge::Right).unwrap();
+        assert_eq!(side.rect.right(), 1280);
+    }
+
+    #[test]
+    fn window_controls_follow_the_platform() {
+        let win = Preset::Breeze.toolbars(Platform::Windows);
+        let mac = Preset::Breeze.toolbars(Platform::MacOs);
+        let top = |t: &Toolbars| t.bars.iter().find(|b| b.edge == Edge::Top).unwrap().clone();
+        assert_eq!(top(&win).items.last(), Some(&Item::WindowControls));
+        assert_eq!(top(&mac).items.first(), Some(&Item::WindowControls));
+        let count = |t: &Toolbars| {
+            t.bars
+                .iter()
+                .flat_map(|b| &b.items)
+                .filter(|i| **i == Item::WindowControls)
+                .count()
+        };
+        assert_eq!(count(&win), 1);
+        assert_eq!(count(&mac), 1);
+    }
+
+    #[test]
+    fn sidebar_only_hosts_controls_in_the_sidebar() {
+        let mac = Preset::Drift.toolbars(Platform::MacOs);
+        assert_eq!(mac.bars[0].items[0], Item::WindowControls);
+    }
+
+    #[test]
+    fn items_move_between_bars() {
+        let mut t = Preset::Breeze.toolbars(Platform::Windows);
+        assert!(t.move_item(Item::Address, 0, 0));
+        assert_eq!(t.bars[0].items[0], Item::Address);
+        assert!(!t.bars[1].has(Item::Address));
+        assert!(!t.move_item(Item::WindowControls, 0, 0));
+        assert!(!t.move_item(Item::Tabs, 9, 0));
+    }
+
+    #[test]
+    fn compact_keeps_only_the_address_bar() {
+        let t = Preset::Breeze.toolbars(Platform::Windows);
+        let f = arrange(&t, true, 1280, 800, &Metrics::default());
+        assert_eq!(f.bars.len(), 1);
+        assert_eq!(f.bars[0].edge, Edge::Top);
+        assert_eq!(f.content.x, 8);
+    }
+
+    #[test]
+    fn no_bars_gives_page_the_whole_window() {
+        let f = arrange(&Toolbars::default(), false, 1280, 800, &Metrics::default());
+        assert_eq!(f.content, Rect::new(0, 0, 1280, 800));
     }
 
     #[test]
     fn tiny_windows_do_not_underflow() {
-        for layout in Layout::ALL {
+        for preset in Preset::ALL {
             for (w, h) in [(0, 0), (1, 1), (10, 5), (300, 40)] {
-                let frame = arrange(layout, false, w, h, &Metrics::default());
-                assert!(frame.content.right() <= w.max(frame.content.x));
-                assert!(frame.content.bottom() <= h.max(frame.content.y));
+                let t = preset.toolbars(Platform::Linux);
+                let f = arrange(&t, false, w, h, &Metrics::default());
+                assert!(f.content.right() <= w.max(f.content.x));
+                assert!(f.content.bottom() <= h.max(f.content.y));
             }
         }
     }
 
     #[test]
     fn metrics_scale_with_display() {
-        let m = Metrics::default().scaled(2.0);
-        let frame = arrange(Layout::SidebarLeft, false, 2560, 1600, &m);
-        assert_eq!(frame.sidebar.unwrap().width, 496);
+        let t = Preset::Drift.toolbars(Platform::Windows);
+        let f = arrange(&t, false, 2560, 1600, &Metrics::default().scaled(2.0));
+        assert_eq!(f.bars[0].rect.width, 496);
     }
 }

@@ -1,0 +1,348 @@
+use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use servo::WebViewId;
+use servo::protocol_handler::{
+    DoneChannel, FetchContext, HttpStatus, NetworkError, ProtocolHandler, Request,
+    ResourceFetchTiming, Response, ResponseBody,
+};
+use sylph_layout::{Edge, Frame, Item, Rect, Toolbars};
+use url::Url;
+
+pub const SHELL_URL: &str = "sylph://ui/shell.html";
+
+const FILES: &[(&str, &str, &[u8])] = &[
+    (
+        "/shell.html",
+        "text/html; charset=utf-8",
+        include_bytes!("../ui/shell.html"),
+    ),
+    (
+        "/shell.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../ui/shell.css"),
+    ),
+    (
+        "/shell.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/shell.js"),
+    ),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Ready,
+    Navigate(String),
+    Back,
+    Forward,
+    Reload,
+    ToggleCompact,
+    NextPreset,
+    FocusPage,
+}
+
+impl Command {
+    pub fn parse(url: &Url) -> Option<Command> {
+        if url.scheme() != "sylph" || url.host_str() != Some("cmd") {
+            return None;
+        }
+        let query = |key: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.into_owned())
+        };
+        Some(match url.path() {
+            "/ready" => Command::Ready,
+            "/navigate" => Command::Navigate(query("to")?),
+            "/back" => Command::Back,
+            "/forward" => Command::Forward,
+            "/reload" => Command::Reload,
+            "/compact" => Command::ToggleCompact,
+            "/preset" => Command::NextPreset,
+            "/focus-page" => Command::FocusPage,
+            _ => return None,
+        })
+    }
+}
+
+/// Serves the shell's files under `sylph://ui/` and turns `sylph://cmd/` requests
+/// from the shell into [`Command`]s for the main thread. Commands are only
+/// accepted from the shell's own webview, so web pages cannot drive the browser.
+pub struct Handler {
+    commands: Mutex<Sender<Command>>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    shell: Arc<OnceLock<WebViewId>>,
+}
+
+impl Handler {
+    pub fn new(
+        commands: Sender<Command>,
+        shell: Arc<OnceLock<WebViewId>>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Handler {
+        Handler {
+            commands: Mutex::new(commands),
+            wake: Box::new(wake),
+            shell,
+        }
+    }
+
+    fn is_from_shell(&self, request: &Request) -> bool {
+        self.shell.get().is_some() && request.target_webview_id.as_ref() == self.shell.get()
+    }
+}
+
+impl ProtocolHandler for Handler {
+    fn load<'a>(
+        &'a self,
+        request: &'a mut Request,
+        _done_chan: &mut DoneChannel,
+        _context: &FetchContext,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+        let servo_url = request.current_url();
+        let url = servo_url.as_url().clone();
+        let body = match url.host_str() {
+            Some("ui") => FILES
+                .iter()
+                .find(|(path, _, _)| *path == url.path())
+                .map(|(_, mime, bytes)| (*mime, bytes.to_vec())),
+            Some("cmd") if self.is_from_shell(request) => Command::parse(&url).map(|command| {
+                if let Ok(sender) = self.commands.lock() {
+                    let _ = sender.send(command);
+                }
+                (self.wake)();
+                ("text/plain", Vec::new())
+            }),
+            _ => None,
+        };
+        let response = match body {
+            Some((mime, bytes)) => {
+                let mut response =
+                    Response::new(servo_url, ResourceFetchTiming::new(request.timing_type()));
+                *response.body.lock() = ResponseBody::Done(bytes);
+                if let Ok(value) = http::HeaderValue::from_str(mime) {
+                    response.headers.insert(http::header::CONTENT_TYPE, value);
+                }
+                response.status = HttpStatus::default();
+                response
+            }
+            None => Response::network_error(NetworkError::ResourceLoadError(format!(
+                "no such sylph resource: {url}"
+            ))),
+        };
+        Box::pin(std::future::ready(response))
+    }
+
+    fn is_fetchable(&self) -> bool {
+        true
+    }
+}
+
+/// Turns what the user typed into the address field into a URL: a full URL,
+/// a bare host like `example.org`, or a web search.
+pub fn resolve_input(text: &str) -> Option<Url> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(url) = Url::parse(text)
+        && matches!(
+            url.scheme(),
+            "http" | "https" | "file" | "sylph" | "about" | "data"
+        )
+    {
+        return Some(url);
+    }
+    let looks_like_host = !text.contains(char::is_whitespace)
+        && (text.contains('.') || text.starts_with("localhost"));
+    if looks_like_host && let Ok(url) = Url::parse(&format!("https://{text}")) {
+        return Some(url);
+    }
+    let mut search = Url::parse("https://duckduckgo.com/").ok()?;
+    search.query_pairs_mut().append_pair("q", text);
+    Some(search)
+}
+
+pub struct ShellState<'a> {
+    pub url: &'a str,
+    pub title: &'a str,
+    pub loading: bool,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub compact: bool,
+    pub platform: &'static str,
+    pub scale: f64,
+    pub frame: &'a Frame,
+    pub toolbars: &'a Toolbars,
+}
+
+impl ShellState<'_> {
+    /// JSON for `sylph.update(...)` in the shell. Rects are in CSS pixels.
+    pub fn to_json(&self) -> String {
+        let mut out = String::from("{");
+        let _ = write!(
+            out,
+            "\"url\":{},\"title\":{},\"loading\":{},\"canBack\":{},\"canForward\":{},\"compact\":{},\"platform\":{},\"bars\":[",
+            quote(self.url),
+            quote(self.title),
+            self.loading,
+            self.can_back,
+            self.can_forward,
+            self.compact,
+            quote(self.platform),
+        );
+        for (i, placed) in self.frame.bars.iter().enumerate() {
+            let Some(bar) = self.toolbars.bars.get(placed.index) else {
+                continue;
+            };
+            if i > 0 {
+                out.push(',');
+            }
+            let items: Vec<String> = bar.items.iter().map(|i| quote(item_name(*i))).collect();
+            let _ = write!(
+                out,
+                "{{\"edge\":{},{},\"items\":[{}]}}",
+                quote(edge_name(placed.edge)),
+                self.rect(placed.rect),
+                items.join(",")
+            );
+        }
+        let _ = write!(out, "],\"content\":{{{}}}}}", self.rect(self.frame.content));
+        out
+    }
+
+    fn rect(&self, r: Rect) -> String {
+        let s = |v: u32| (v as f64 / self.scale.max(0.01) * 100.0).round() / 100.0;
+        format!(
+            "\"x\":{},\"y\":{},\"w\":{},\"h\":{}",
+            s(r.x),
+            s(r.y),
+            s(r.width),
+            s(r.height)
+        )
+    }
+}
+
+fn edge_name(edge: Edge) -> &'static str {
+    match edge {
+        Edge::Left => "left",
+        Edge::Right => "right",
+        Edge::Top => "top",
+        Edge::Bottom => "bottom",
+    }
+}
+
+fn item_name(item: Item) -> &'static str {
+    match item {
+        Item::WindowControls => "window-controls",
+        Item::SidebarToggle => "sidebar-toggle",
+        Item::Navigation => "navigation",
+        Item::Address => "address",
+        Item::Tabs => "tabs",
+        Item::Essentials => "essentials",
+        Item::Workspaces => "workspaces",
+        Item::Extensions => "extensions",
+        Item::Downloads => "downloads",
+        Item::Spacer => "spacer",
+    }
+}
+
+pub fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // U+2028/2029 end a line in JS source, so they must be escaped too.
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sylph_layout::{Metrics, Platform, Preset, arrange};
+
+    fn cmd(s: &str) -> Option<Command> {
+        Command::parse(&Url::parse(s).unwrap())
+    }
+
+    #[test]
+    fn parses_commands() {
+        assert_eq!(cmd("sylph://cmd/back"), Some(Command::Back));
+        assert_eq!(
+            cmd("sylph://cmd/navigate?to=https%3A%2F%2Fexample.org%2F%3Fa%3D1"),
+            Some(Command::Navigate("https://example.org/?a=1".into()))
+        );
+        assert_eq!(cmd("sylph://cmd/navigate"), None);
+        assert_eq!(cmd("sylph://cmd/nope"), None);
+        assert_eq!(cmd("sylph://ui/back"), None);
+        assert_eq!(cmd("https://cmd/back"), None);
+    }
+
+    #[test]
+    fn resolves_address_input() {
+        let r = |s: &str| resolve_input(s).map(|u| u.to_string());
+        assert_eq!(r("https://servo.org"), Some("https://servo.org/".into()));
+        assert_eq!(r("servo.org"), Some("https://servo.org/".into()));
+        assert_eq!(r("localhost:8080"), Some("https://localhost:8080/".into()));
+        assert_eq!(
+            r("rust browser"),
+            Some("https://duckduckgo.com/?q=rust+browser".into())
+        );
+        assert_eq!(r("   "), None);
+        assert!(
+            r("javascript:alert(1)")
+                .unwrap()
+                .starts_with("https://duckduckgo.com/")
+        );
+    }
+
+    #[test]
+    fn quotes_json_strings() {
+        assert_eq!(quote("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+        assert_eq!(quote("\u{2028}"), "\"\\u2028\"");
+        assert_eq!(quote("\u{1}"), "\"\\u0001\"");
+    }
+
+    #[test]
+    fn state_json_uses_css_pixels() {
+        let toolbars = Preset::Classic.toolbars(Platform::Windows);
+        let frame = arrange(
+            &toolbars,
+            false,
+            2560,
+            1600,
+            &Metrics::default().scaled(2.0),
+        );
+        let json = ShellState {
+            url: "https://servo.org/",
+            title: "Servo",
+            loading: false,
+            can_back: false,
+            can_forward: false,
+            compact: false,
+            platform: "windows",
+            scale: 2.0,
+            frame: &frame,
+            toolbars: &toolbars,
+        }
+        .to_json();
+        assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));
+        assert!(json.contains("\"items\":[\"tabs\",\"window-controls\"]"));
+        assert!(json.ends_with("}}"));
+    }
+}

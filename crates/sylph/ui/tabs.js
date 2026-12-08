@@ -37,6 +37,8 @@ function markTab(node, tab) {
   node.classList.toggle("active", tab.id === state.active);
   node.classList.toggle("loading", tab.loading);
   node.classList.toggle("crashed", tab.crashed);
+  node.classList.toggle("split", tab.split !== null);
+  node.classList.toggle("on-screen", tab.id !== state.active && state.panes.length > 1 && state.panes.some((p) => p.id === tab.id));
   node.addEventListener("auxclick", (event) => {
     if (event.button === 1) send("close-tab", { id: tab.id });
   });
@@ -65,6 +67,28 @@ function tabRow(tab, iconOnly) {
   return node;
 }
 
+// Tab rows, with the tabs of one split side by side in a shared row.
+function tabRows(tabs) {
+  const nodes = [];
+  for (let i = 0; i < tabs.length; ) {
+    const split = tabs[i].split;
+    let end = i + 1;
+    while (split !== null && end < tabs.length && tabs[end].split === split) end++;
+    if (end - i > 1) {
+      const row = el("div", "split-row");
+      row.title = "Split view";
+      const members = tabs.slice(i, end);
+      row.classList.toggle("active", members.some((t) => t.id === state.active));
+      row.append(...members.map((t) => tabRow(t)));
+      nodes.push(row);
+    } else {
+      nodes.push(tabRow(tabs[i]));
+    }
+    i = end;
+  }
+  return nodes;
+}
+
 function essentialTile(tab) {
   const node = el("div", "essential");
   node.title = tab.title || tab.url;
@@ -90,7 +114,7 @@ function folderGroup(folder, tabs) {
   });
   const body = el("div", "folder-tabs");
   body.dataset.place = folder.id;
-  if (folder.open) body.append(...tabs.map((t) => tabRow(t)));
+  if (folder.open) body.append(...tabRows(tabs));
   group.append(header, body);
   return group;
 }
@@ -117,11 +141,11 @@ function renderTabs() {
       }
       const loose = el("div", "loose");
       loose.dataset.place = "loose";
-      loose.append(...state.tabs.filter((t) => t.place === "loose").map((t) => tabRow(t)));
+      loose.append(...tabRows(state.tabs.filter((t) => t.place === "loose")));
       nodes.push(loose);
     } else {
       list.dataset.place = "loose";
-      nodes.push(...state.tabs.filter((t) => t.place !== "essentials").map((t) => tabRow(t)));
+      nodes.push(...tabRows(state.tabs.filter((t) => t.place !== "essentials")));
     }
     list.replaceChildren(...nodes);
   }
@@ -200,6 +224,7 @@ function tabMenu(id, place) {
       }
     }
   }
+  entries.push(...splitMenu(id));
   entries.push(["Close tab", () => send("close-tab", { id })]);
   return entries;
 }
@@ -262,8 +287,9 @@ function dropTarget(x, y) {
     const after = sideways ? x > box.left + box.width / 2 : y > box.top + box.height / 2;
     let before = Number(over.dataset.tab);
     if (after) {
-      const next = over.nextElementSibling;
-      before = next && next.dataset.tab ? Number(next.dataset.tab) : null;
+      const ids = state.tabs.filter((t) => t.place === to || (to === "loose" && t.place !== "essentials" && !over.closest(".vertical"))).map((t) => t.id);
+      const next = ids[ids.indexOf(before) + 1];
+      before = next === undefined ? null : next;
     }
     return { to, before, mark: over, how: after ? "drop-after" : "drop-before" };
   }

@@ -371,6 +371,37 @@ pub fn arrange(
     }
 }
 
+/// Splits `content` into side-by-side panes, `gap` apart. `sizes` are each
+/// pane's share of the width; they need not add up to one. The last pane takes
+/// whatever rounding leaves over, so the panes always fill `content` exactly.
+pub fn panes(content: Rect, sizes: &[f32], gap: u32) -> Vec<Rect> {
+    let n = sizes.len() as u32;
+    if n < 2 {
+        return vec![content];
+    }
+    let total: f64 = sizes.iter().map(|&s| s.max(0.0) as f64).sum();
+    let free = content.width.saturating_sub(gap * (n - 1));
+    let mut rects = Vec::with_capacity(sizes.len());
+    let mut share = 0.0;
+    let mut x = 0;
+    for (i, &size) in sizes.iter().enumerate() {
+        let end = if i + 1 == sizes.len() {
+            free
+        } else {
+            share += if total > 0.0 {
+                size.max(0.0) as f64 / total
+            } else {
+                1.0 / n as f64
+            };
+            ((free as f64 * share).round() as u32).clamp(x, free)
+        };
+        let left = content.x + x + gap * i as u32;
+        rects.push(Rect::new(left, content.y, end - x, content.height));
+        x = end;
+    }
+    rects
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +546,20 @@ mod tests {
         let t = Preset::Drift.toolbars(Platform::Windows);
         let f = arrange(&t, false, 2560, 1600, &Metrics::default().scaled(2.0));
         assert_eq!(f.bars[0].rect.width, 496);
+    }
+
+    #[test]
+    fn panes_fill_the_content_area() {
+        let content = Rect::new(100, 50, 1001, 600);
+        assert_eq!(panes(content, &[1.0], 8), [content]);
+        let two = panes(content, &[1.0, 1.0], 8);
+        assert_eq!(two[0], Rect::new(100, 50, 497, 600));
+        assert_eq!(two[1], Rect::new(605, 50, 496, 600));
+        let three = panes(content, &[0.5, 0.25, 0.25], 10);
+        assert_eq!(three.last().unwrap().right(), content.right());
+        assert_eq!(three[0].width, 491);
+        assert_eq!(three[1].x, three[0].right() + 10);
+        let squeezed = panes(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0], 8);
+        assert!(squeezed.iter().all(|r| r.width == 0));
     }
 }

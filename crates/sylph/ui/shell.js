@@ -20,6 +20,7 @@ const ICONS = {
   leaf: '<path d="M5 19c0-8 5-13 14-14 0 9-5 14-12 14z"/><path d="M5 19l7-7"/>',
   music: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
   game: '<rect x="3" y="8" width="18" height="10" rx="5"/><path d="M8 11v4M6 13h4M15.5 12.5v.01M17.5 14.5v.01"/>',
+  split: '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M12 5.5v13"/>',
 };
 
 const svg = (name) =>
@@ -123,10 +124,6 @@ function build(item, vertical) {
 }
 
 function rebuild() {
-  const frame = document.getElementById("page-frame");
-  const c = state.content;
-  Object.assign(frame.style, { left: c.x + "px", top: c.y + "px", width: c.w + "px", height: c.h + "px" });
-
   const root = document.getElementById("bars");
   const focused = document.activeElement && document.activeElement.closest(".address") ? document.activeElement.value : null;
   root.replaceChildren();
@@ -171,6 +168,7 @@ function refresh() {
     lock.classList.toggle("secure", secure);
     lock.innerHTML = svg(secure ? "lock" : "globe");
   }
+  renderPanes();
   renderTabs();
   renderWorkspaces();
   refreshWorkspaceEditor();

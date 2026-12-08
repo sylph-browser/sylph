@@ -410,3 +410,46 @@ button.icon svg { width: 17px; height: 17px; }
 .ws-swatch { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; }
 .ws-swatch.active { box-shadow: 0 0 0 2px #fff, 0 0 0 4px currentColor; }
 .menu-item.danger { color: #C2410C; }
+
+/* Split view */
+#panes { position: absolute; inset: 0; pointer-events: none; }
+.pane {
+  position: absolute;
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--edge), var(--sh-page);
+}
+#page-frame.split-active { box-shadow: 0 0 0 2px var(--accent), var(--sh-page); }
+.divider {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  pointer-events: auto;
+}
+.divider .grip {
+  width: 4px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--edge);
+  transition: background 0.12s, height 0.12s;
+}
+.divider:hover .grip, .dragging-divider .divider .grip { height: 56px; background: var(--accent); }
+.dragging-divider, .dragging-divider * { cursor: col-resize !important; user-select: none; }
+.split-row {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px;
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.split-row.active { background: rgba(255, 255, 255, .6); box-shadow: inset 0 0 0 1px var(--edge), var(--sh-1); }
+.split-row > .tab { flex: 1 1 0; gap: 8px; padding: 6px 8px; border-radius: 10px; }
+.split-row > .tab .host { display: none; }
+.split-row > .tab .close { display: none; }
+.split-row > .tab:hover .close { display: grid; }
+.split-row > .tab.active { background: #fff; box-shadow: 0 0 0 1.5px var(--accent), var(--sh-2); }
+.split-row > .tab.on-screen:not(:hover) { background: #fff; }
+.horizontal .split-row { flex: 0 1 300px; padding: 2px; }
+.horizontal .split-row > .tab { height: 28px; min-width: 48px; }

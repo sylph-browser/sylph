@@ -9,6 +9,9 @@ const ICONS = {
   downloads: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   globe: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.5 2.5 13.5 0 16M12 4c-2.5 2.5-2.5 13.5 0 16"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  close: '<path d="M7 7l10 10M17 7L7 17"/>',
+  crash: '<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17.5v.01"/>',
 };
 
 const svg = (name) =>
@@ -86,10 +89,12 @@ function build(item, vertical) {
     case "tabs": {
       const tabs = el("div", "tabs");
       if (vertical) tabs.append(el("div", "section-label", "Tabs"));
-      const tab = el("div", "tab active");
-      tab.append(el("div", "favicon"), el("div", "text"));
-      tab.lastChild.append(el("span", "title"), el("span", "host"));
-      tabs.append(tab);
+      tabs.append(el("div", "tab-list"));
+      const add = el("button", "new-tab", svg("plus") + (vertical ? "<span>New tab</span>" : ""));
+      add.title = "New tab (Ctrl+T)";
+      add.setAttribute("aria-label", "New tab");
+      add.addEventListener("click", () => send("new-tab"));
+      tabs.append(add);
       return tabs;
     }
     case "workspaces": {
@@ -140,23 +145,65 @@ function rebuild() {
   }
 }
 
+function tabNode(tab) {
+  const blank = !tab.url || tab.url === "about:blank";
+  const host = blank ? "" : hostOf(tab.url);
+  const node = el("div", "tab");
+  node.classList.toggle("active", tab.id === state.active);
+  node.classList.toggle("loading", tab.loading);
+  node.classList.toggle("crashed", tab.crashed);
+  node.title = tab.title || tab.url;
+
+  const favicon = el("div", "favicon");
+  if (tab.crashed) favicon.innerHTML = svg("crash");
+  else if (blank) favicon.classList.add("blank");
+  else favicon.textContent = (host.replace(/^www\./, "")[0] || "s").toUpperCase();
+  const text = el("div", "text");
+  const title = el("span", "title");
+  title.textContent = tab.title || host || "New tab";
+  const hostLine = el("span", "host");
+  hostLine.textContent = host;
+  text.append(title, hostLine);
+
+  const close = iconButton("close", "Close tab (Ctrl+W)", (event) => {
+    event.stopPropagation();
+    send("close-tab", { id: tab.id });
+  });
+  close.classList.add("close");
+
+  node.append(favicon, text, close);
+  node.addEventListener("click", () => send("select-tab", { id: tab.id }));
+  node.addEventListener("auxclick", (event) => {
+    if (event.button === 1) send("close-tab", { id: tab.id });
+  });
+  return node;
+}
+
+function renderTabs(list) {
+  list.replaceChildren(...state.tabs.map(tabNode));
+}
+
+function renderCrash() {
+  const panel = document.getElementById("crash");
+  panel.hidden = state.crashed === null;
+  if (state.crashed !== null) {
+    panel.querySelector(".where").textContent = hostOf(state.url) || state.url;
+    panel.querySelector(".reason").textContent = state.crashed;
+  }
+}
+
 function refresh() {
   document.body.classList.toggle("loading", state.loading);
   const secure = state.url.startsWith("https:") || state.url.startsWith("sylph:");
   for (const input of document.querySelectorAll(".address input")) {
-    if (document.activeElement !== input) input.value = state.url;
+    if (document.activeElement !== input) input.value = state.url === "about:blank" ? "" : state.url;
   }
   for (const lock of document.querySelectorAll(".address .lock")) {
     lock.classList.toggle("secure", secure);
     lock.innerHTML = svg(secure ? "lock" : "globe");
   }
-  const title = state.title || hostOf(state.url) || "New tab";
-  const host = hostOf(state.url);
-  for (const tab of document.querySelectorAll(".tab.active")) {
-    tab.querySelector(".title").textContent = title;
-    tab.querySelector(".host").textContent = host;
-    tab.querySelector(".favicon").textContent = (host.replace(/^www\./, "")[0] || "s").toUpperCase();
-  }
+  for (const list of document.querySelectorAll(".tab-list")) renderTabs(list);
+  renderCrash();
   for (const button of document.querySelectorAll('.nav button[title^="Back"]')) button.disabled = !state.canBack;
   for (const button of document.querySelectorAll('.nav button[title^="Forward"]')) button.disabled = !state.canForward;
 }
@@ -182,5 +229,8 @@ window.sylph = {
     if (document.activeElement) document.activeElement.blur();
   },
 };
+
+document.querySelector("#crash .mark").innerHTML = svg("crash");
+document.querySelector("#crash .primary").addEventListener("click", () => send("reload"));
 
 send("ready");

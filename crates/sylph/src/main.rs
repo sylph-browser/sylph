@@ -12,10 +12,10 @@ use std::sync::{Arc, OnceLock};
 use euclid::Scale;
 use servo::protocol_handler::ProtocolRegistry;
 use servo::{
-    DevicePoint, EventLoopWaker, InputEvent, LoadStatus, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, OffscreenRenderingContext,
-    RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder, WebViewDelegate, WheelDelta,
-    WheelEvent, WheelMode, WindowRenderingContext,
+    CreateNewWebViewRequest, DevicePoint, EventLoopWaker, InputEvent, LoadStatus, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder,
+    WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use sylph_layout::{Frame, Metrics, Platform, Preset, Rect, Toolbars, arrange};
 use url::Url;
@@ -28,9 +28,10 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
 use engine::{Wake, Waker};
-use ui::{Command, ShellState};
+use ui::{Command, ShellState, TabInfo};
 
 const HOME: &str = "https://servo.org";
+const NEW_TAB: &str = "about:blank";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -38,21 +39,31 @@ enum Target {
     Page,
 }
 
+/// One tab: its own webview, drawn into its own offscreen context.
+struct Tab {
+    id: u64,
+    webview: WebView,
+    context: Rc<OffscreenRenderingContext>,
+    title: String,
+    loading: bool,
+    crashed: Option<String>,
+}
+
 struct Browser {
     window: Window,
     servo: Servo,
     window_context: Rc<WindowRenderingContext>,
     shell_context: Rc<OffscreenRenderingContext>,
-    page_context: Rc<OffscreenRenderingContext>,
     shell: RefCell<Option<WebView>>,
-    page: RefCell<Option<WebView>>,
+    tabs: RefCell<Vec<Tab>>,
+    active: Cell<usize>,
+    next_tab: Cell<u64>,
+    quit: Cell<bool>,
     commands: Receiver<Command>,
     shell_ready: Cell<bool>,
     preset: Cell<Preset>,
     toolbars: RefCell<Toolbars>,
     compact: Cell<bool>,
-    loading: Cell<bool>,
-    title: RefCell<String>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
@@ -72,19 +83,55 @@ impl Browser {
         )
     }
 
+    fn content_size(&self) -> PhysicalSize<u32> {
+        let content = self.frame().content;
+        PhysicalSize::new(content.width.max(1), content.height.max(1))
+    }
+
+    fn scale<Src, Dst>(&self) -> Scale<f32, Src, Dst> {
+        Scale::new(self.window.scale_factor() as f32)
+    }
+
     fn shell(&self) -> Option<WebView> {
         self.shell.borrow().clone()
     }
 
+    /// The active tab's webview.
     fn page(&self) -> Option<WebView> {
-        self.page.borrow().clone()
+        self.tabs
+            .borrow()
+            .get(self.active.get())
+            .map(|t| t.webview.clone())
+    }
+
+    fn page_crashed(&self) -> bool {
+        self.tabs
+            .borrow()
+            .get(self.active.get())
+            .is_some_and(|t| t.crashed.is_some())
+    }
+
+    fn tab_index(&self, webview: &WebView) -> Option<usize> {
+        let id = webview.id();
+        self.tabs.borrow().iter().position(|t| t.webview.id() == id)
+    }
+
+    fn index_of_id(&self, id: u64) -> Option<usize> {
+        self.tabs.borrow().iter().position(|t| t.id == id)
+    }
+
+    fn is_shell(&self, webview: &WebView) -> bool {
+        self.shell().is_some_and(|s| s.id() == webview.id())
+    }
+
+    fn is_active(&self, webview: &WebView) -> bool {
+        self.tab_index(webview) == Some(self.active.get())
     }
 
     fn target_of(&self, webview: &WebView) -> Option<Target> {
-        let id = Some(webview.id());
-        if self.page().map(|p| p.id()) == id {
+        if self.is_active(webview) {
             Some(Target::Page)
-        } else if self.shell().map(|s| s.id()) == id {
+        } else if self.is_shell(webview) {
             Some(Target::Shell)
         } else {
             None
@@ -98,6 +145,14 @@ impl Browser {
         }
     }
 
+    fn with_tab(&self, webview: &WebView, update: impl FnOnce(&mut Tab)) {
+        if let Some(index) = self.tab_index(webview)
+            && let Some(tab) = self.tabs.borrow_mut().get_mut(index)
+        {
+            update(tab);
+        }
+    }
+
     fn relayout(&self) {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -107,12 +162,15 @@ impl Browser {
         if let Some(shell) = self.shell() {
             shell.resize(size);
         }
-        let content = self.frame().content;
-        if let Some(page) = self.page() {
-            page.resize(PhysicalSize::new(
-                content.width.max(1),
-                content.height.max(1),
-            ));
+        let content = self.content_size();
+        let webviews: Vec<WebView> = self
+            .tabs
+            .borrow()
+            .iter()
+            .map(|t| t.webview.clone())
+            .collect();
+        for webview in webviews {
+            webview.resize(content);
         }
         self.push_state();
         self.window.request_redraw();
@@ -127,8 +185,16 @@ impl Browser {
         if let Some(shell) = self.shell() {
             shell.paint();
         }
-        if let Some(page) = self.page() {
-            page.paint();
+        let page = if self.page_crashed() {
+            None
+        } else {
+            self.tabs
+                .borrow()
+                .get(self.active.get())
+                .map(|t| (t.webview.clone(), t.context.clone()))
+        };
+        if let Some((webview, _)) = &page {
+            webview.paint();
         }
         self.window_context.prepare_for_rendering();
         let gl = self.window_context.glow_gl_api();
@@ -137,44 +203,71 @@ impl Browser {
         if let Some(blit) = self.shell_context.render_to_parent_callback() {
             blit(&gl, chrome::gl_rect(whole, size.height));
         }
-        if let Some(blit) = self.page_context.render_to_parent_callback() {
+        // A crashed tab is not drawn, so the shell's crash panel under it shows through.
+        if let Some((_, context)) = &page
+            && let Some(blit) = context.render_to_parent_callback()
+        {
             blit(&gl, chrome::gl_rect(content, size.height));
         }
         self.window_context.present();
     }
 
-    /// Sends the current page state and toolbar layout to the shell.
+    /// Sends the tabs, the active page's state and the toolbar layout to the shell.
     fn push_state(&self) {
         let (Some(shell), true) = (self.shell(), self.shell_ready.get()) else {
             return;
         };
-        let page = self.page();
-        let url = page
-            .as_ref()
-            .and_then(|p| p.url())
-            .map(|u| u.to_string())
-            .unwrap_or_default();
-        let frame = self.frame();
-        let toolbars = self.toolbars.borrow();
-        let title = self.title.borrow();
-        let state = ShellState {
-            url: &url,
-            title: &title,
-            loading: self.loading.get(),
-            can_back: page.as_ref().is_some_and(|p| p.can_go_back()),
-            can_forward: page.as_ref().is_some_and(|p| p.can_go_forward()),
-            compact: self.compact.get(),
-            platform: match Platform::current() {
-                Platform::Windows => "windows",
-                Platform::MacOs => "macos",
-                Platform::Linux => "linux",
-            },
-            scale: self.window.scale_factor(),
-            frame: &frame,
-            toolbars: &toolbars,
+        let script = {
+            let tabs = self.tabs.borrow();
+            let active = tabs.get(self.active.get());
+            let page = active.map(|t| &t.webview);
+            let url_of =
+                |webview: &WebView| webview.url().map(|u| u.to_string()).unwrap_or_default();
+            let url = page.map(url_of).unwrap_or_default();
+            let infos: Vec<TabInfo> = tabs
+                .iter()
+                .map(|t| TabInfo {
+                    id: t.id,
+                    title: t.title.clone(),
+                    url: url_of(&t.webview),
+                    loading: t.loading,
+                    crashed: t.crashed.is_some(),
+                })
+                .collect();
+            let frame = self.frame();
+            let toolbars = self.toolbars.borrow();
+            let state = ShellState {
+                url: &url,
+                title: active.map_or("", |t| t.title.as_str()),
+                loading: active.is_some_and(|t| t.loading),
+                can_back: page.is_some_and(|p| p.can_go_back()),
+                can_forward: page.is_some_and(|p| p.can_go_forward()),
+                compact: self.compact.get(),
+                crashed: active.and_then(|t| t.crashed.as_deref()),
+                tabs: &infos,
+                active: active.map_or(0, |t| t.id),
+                platform: match Platform::current() {
+                    Platform::Windows => "windows",
+                    Platform::MacOs => "macos",
+                    Platform::Linux => "linux",
+                },
+                scale: self.window.scale_factor(),
+                frame: &frame,
+                toolbars: &toolbars,
+            };
+            format!("window.sylph && sylph.update({})", state.to_json())
         };
-        let script = format!("window.sylph && sylph.update({})", state.to_json());
         shell.evaluate_javascript(script, |_| {});
+    }
+
+    fn update_window_title(&self) {
+        let tabs = self.tabs.borrow();
+        let title = tabs.get(self.active.get()).map_or("", |t| t.title.as_str());
+        if title.is_empty() {
+            self.window.set_title("sylph");
+        } else {
+            self.window.set_title(&format!("{title} - sylph"));
+        }
     }
 
     fn run_in_shell(&self, script: &'static str) {
@@ -198,12 +291,18 @@ impl Browser {
         }
     }
 
+    fn focus_address(&self) {
+        self.focus(Target::Shell);
+        self.run_in_shell("window.sylph && sylph.focusAddress()");
+    }
+
     /// Which webview is under the pointer, and the pointer in its coordinates.
     fn hit(&self) -> (Target, DevicePoint) {
         let p = self.pointer.get();
         let c = self.frame().content;
         let (x, y) = (p.x - c.x as f64, p.y - c.y as f64);
-        if x >= 0.0 && y >= 0.0 && x < c.width as f64 && y < c.height as f64 {
+        let inside = x >= 0.0 && y >= 0.0 && x < c.width as f64 && y < c.height as f64;
+        if inside && !self.page_crashed() {
             (Target::Page, DevicePoint::new(x as f32, y as f32))
         } else {
             (Target::Shell, DevicePoint::new(p.x as f32, p.y as f32))
@@ -222,6 +321,115 @@ impl Browser {
         self.relayout();
     }
 
+    fn new_context(&self) -> Rc<OffscreenRenderingContext> {
+        Rc::new(self.window_context.offscreen_context(self.content_size()))
+    }
+
+    /// Every webview shares the browser as its delegate; the shell holds that handle.
+    fn delegate(&self) -> Option<Rc<dyn WebViewDelegate>> {
+        self.shell().map(|s| s.delegate())
+    }
+
+    fn open_tab(&self, url: Url) {
+        let Some(delegate) = self.delegate() else {
+            return;
+        };
+        let context = self.new_context();
+        let webview = WebViewBuilder::new(&self.servo, context.clone())
+            .url(url)
+            .hidpi_scale_factor(self.scale())
+            .delegate(delegate)
+            .build();
+        self.insert_tab(webview, context);
+    }
+
+    /// Adds a tab right after the active one and switches to it.
+    fn insert_tab(&self, webview: WebView, context: Rc<OffscreenRenderingContext>) {
+        let id = self.next_tab.get();
+        self.next_tab.set(id + 1);
+        webview.hide();
+        let index = {
+            let mut tabs = self.tabs.borrow_mut();
+            let index = if tabs.is_empty() {
+                0
+            } else {
+                self.active.get() + 1
+            };
+            tabs.insert(
+                index,
+                Tab {
+                    id,
+                    webview,
+                    context,
+                    title: String::new(),
+                    loading: true,
+                    crashed: None,
+                },
+            );
+            index
+        };
+        self.select(index);
+    }
+
+    fn select(&self, index: usize) {
+        let (old, new) = {
+            let tabs = self.tabs.borrow();
+            let Some(new) = tabs.get(index) else { return };
+            let old = tabs
+                .get(self.active.get())
+                .filter(|_| self.active.get() != index)
+                .map(|t| t.webview.clone());
+            (old, new.webview.clone())
+        };
+        if let Some(old) = old {
+            old.set_focused(false);
+            old.hide();
+        }
+        self.active.set(index);
+        new.show();
+        new.resize(self.content_size());
+        new.set_focused(self.keyboard.get() == Target::Page);
+        self.update_window_title();
+        self.push_state();
+        self.window.request_redraw();
+    }
+
+    fn close_tab(&self, index: usize) {
+        let removed = {
+            let mut tabs = self.tabs.borrow_mut();
+            if index >= tabs.len() {
+                return;
+            }
+            tabs.remove(index)
+        };
+        // Dropping the last handle closes the webview in Servo.
+        drop(removed);
+        let len = self.tabs.borrow().len();
+        if len == 0 {
+            self.quit.set(true);
+            return;
+        }
+        let active = self.active.get();
+        if index < active {
+            self.active.set(active - 1);
+            self.push_state();
+        } else if index == active {
+            // The closed tab is gone, so there is nothing to hide in select().
+            self.active.set(usize::MAX);
+            self.select(index.min(len - 1));
+        } else {
+            self.push_state();
+        }
+    }
+
+    fn cycle_tabs(&self, step: isize) {
+        let len = self.tabs.borrow().len() as isize;
+        if len > 1 {
+            let next = (self.active.get() as isize + step).rem_euclid(len);
+            self.select(next as usize);
+        }
+    }
+
     fn run(&self, command: Command) {
         match command {
             Command::Ready => {
@@ -230,8 +438,10 @@ impl Browser {
             }
             Command::Navigate(text) => {
                 if let (Some(url), Some(page)) = (ui::resolve_input(&text), self.page()) {
+                    self.with_tab(&page, |t| t.crashed = None);
                     page.load(url);
                     self.focus(Target::Page);
+                    self.window.request_redraw();
                 }
             }
             Command::Back => {
@@ -245,9 +455,16 @@ impl Browser {
                 }
             }
             Command::Reload => {
-                if let Some(page) = self.page() {
-                    page.reload();
+                let Some(page) = self.page() else { return };
+                // Servo swaps a crashed page for its own crash document under the
+                // same URL, so a crashed tab needs a fresh load rather than a reload.
+                match page.url().filter(|_| self.page_crashed()) {
+                    Some(url) => page.load(url),
+                    None => page.reload(),
                 }
+                self.with_tab(&page, |t| t.crashed = None);
+                self.push_state();
+                self.window.request_redraw();
             }
             Command::ToggleCompact => {
                 self.compact.set(!self.compact.get());
@@ -255,6 +472,22 @@ impl Browser {
             }
             Command::NextPreset => self.apply_preset(self.preset.get().next()),
             Command::FocusPage => self.focus(Target::Page),
+            Command::NewTab => {
+                if let Ok(url) = Url::parse(NEW_TAB) {
+                    self.open_tab(url);
+                    self.focus_address();
+                }
+            }
+            Command::CloseTab(id) => {
+                if let Some(index) = self.index_of_id(id) {
+                    self.close_tab(index);
+                }
+            }
+            Command::SelectTab(id) => {
+                if let Some(index) = self.index_of_id(id) {
+                    self.select(index);
+                }
+            }
         }
     }
 
@@ -264,84 +497,155 @@ impl Browser {
         }
     }
 
-    fn shortcut(&self, key: KeyCode) -> Option<Command> {
+    /// Handles a shortcut key. Returns false if the key is not a shortcut, so it
+    /// goes to the focused webview instead. Releases of shortcut keys are swallowed.
+    fn shortcut(&self, key: KeyCode, pressed: bool) -> bool {
         let m = self.modifiers.get();
         let ctrl = m.control_key();
-        Some(match key {
-            KeyCode::KeyL if ctrl && m.shift_key() => Command::NextPreset,
+        let shift = m.shift_key();
+        let command = match key {
+            KeyCode::KeyL if ctrl && shift => Some(Command::NextPreset),
             KeyCode::KeyL if ctrl => {
-                self.focus(Target::Shell);
-                self.run_in_shell("window.sylph && sylph.focusAddress()");
-                return None;
+                if pressed {
+                    self.focus_address();
+                }
+                None
             }
-            KeyCode::KeyS if ctrl && m.alt_key() => Command::ToggleCompact,
-            KeyCode::KeyR if ctrl => Command::Reload,
-            KeyCode::F5 => Command::Reload,
-            KeyCode::ArrowLeft if m.alt_key() => Command::Back,
-            KeyCode::ArrowRight if m.alt_key() => Command::Forward,
-            _ => return None,
-        })
-    }
-
-    /// Ctrl+L focuses the address field itself, so it counts as handled too.
-    fn is_shortcut(&self, key: KeyCode) -> bool {
-        let m = self.modifiers.get();
-        matches!(key, KeyCode::KeyL if m.control_key())
-            || matches!(key, KeyCode::KeyS if m.control_key() && m.alt_key())
-            || matches!(key, KeyCode::KeyR if m.control_key())
-            || key == KeyCode::F5
-            || matches!(key, KeyCode::ArrowLeft | KeyCode::ArrowRight if m.alt_key())
+            KeyCode::KeyS if ctrl && m.alt_key() => Some(Command::ToggleCompact),
+            KeyCode::KeyR if ctrl => Some(Command::Reload),
+            KeyCode::F5 => Some(Command::Reload),
+            KeyCode::ArrowLeft if m.alt_key() => Some(Command::Back),
+            KeyCode::ArrowRight if m.alt_key() => Some(Command::Forward),
+            KeyCode::KeyT if ctrl => Some(Command::NewTab),
+            KeyCode::KeyW | KeyCode::F4 if ctrl => {
+                if pressed {
+                    self.close_tab(self.active.get());
+                }
+                None
+            }
+            KeyCode::Tab | KeyCode::PageDown | KeyCode::PageUp if ctrl => {
+                if pressed {
+                    let back = key == KeyCode::PageUp || (key == KeyCode::Tab && shift);
+                    self.cycle_tabs(if back { -1 } else { 1 });
+                }
+                None
+            }
+            _ => match digit(key) {
+                Some(n) if ctrl => {
+                    if pressed {
+                        let len = self.tabs.borrow().len();
+                        // Ctrl+9 always means the last tab.
+                        let index = if n == 9 { len.saturating_sub(1) } else { n - 1 };
+                        self.select(index);
+                    }
+                    None
+                }
+                _ => return false,
+            },
+        };
+        if pressed && let Some(command) = command {
+            self.run(command);
+        }
+        true
     }
 }
 
+fn digit(key: KeyCode) -> Option<usize> {
+    Some(match key {
+        KeyCode::Digit1 => 1,
+        KeyCode::Digit2 => 2,
+        KeyCode::Digit3 => 3,
+        KeyCode::Digit4 => 4,
+        KeyCode::Digit5 => 5,
+        KeyCode::Digit6 => 6,
+        KeyCode::Digit7 => 7,
+        KeyCode::Digit8 => 8,
+        KeyCode::Digit9 => 9,
+        _ => return None,
+    })
+}
+
 impl WebViewDelegate for Browser {
-    fn notify_new_frame_ready(&self, _: WebView) {
-        self.window.request_redraw();
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        if self.target_of(&webview).is_some() {
+            self.window.request_redraw();
+        }
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
-        if self.target_of(&webview) != Some(Target::Page) {
-            return;
-        }
         let title = title.unwrap_or_default().trim().to_owned();
-        if title.is_empty() {
-            self.window.set_title("sylph");
-        } else {
-            self.window.set_title(&format!("{title} - sylph"));
+        self.with_tab(&webview, |t| t.title = title);
+        if self.is_active(&webview) {
+            self.update_window_title();
         }
-        *self.title.borrow_mut() = title;
         self.push_state();
     }
 
     fn notify_url_changed(&self, webview: WebView, _: Url) {
-        if self.target_of(&webview) == Some(Target::Page) {
+        if self.tab_index(&webview).is_some() {
             self.push_state();
         }
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if self.target_of(&webview) == Some(Target::Page) {
-            self.loading.set(matches!(
-                status,
-                LoadStatus::Started | LoadStatus::HeadParsed
-            ));
+        let loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
+        self.with_tab(&webview, |t| t.loading = loading);
+        if self.tab_index(&webview).is_some() {
             self.push_state();
         }
     }
 
     fn notify_history_changed(&self, webview: WebView, _: Vec<Url>, _: usize) {
-        if self.target_of(&webview) == Some(Target::Page) {
+        if self.is_active(&webview) {
             self.push_state();
         }
+    }
+
+    fn notify_crashed(&self, webview: WebView, reason: String, _backtrace: Option<String>) {
+        if self.is_shell(&webview) {
+            eprintln!("sylph: the browser interface crashed: {reason}");
+            return;
+        }
+        self.with_tab(&webview, |t| {
+            t.crashed = Some(reason);
+            t.loading = false;
+        });
+        self.push_state();
+        self.window.request_redraw();
+    }
+
+    fn notify_closed(&self, webview: WebView) {
+        if let Some(index) = self.tab_index(&webview) {
+            self.close_tab(index);
+        }
+    }
+
+    fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
+        // Only pages may open windows; the shell never needs one.
+        if self.tab_index(&parent).is_none() {
+            return;
+        }
+        let context = self.new_context();
+        let webview = request
+            .builder(context.clone())
+            .hidpi_scale_factor(self.scale())
+            .delegate(parent.delegate())
+            .build();
+        self.insert_tab(webview, context);
     }
 
     fn request_navigation(&self, webview: WebView, request: NavigationRequest) {
         let to_shell_files =
             request.url.scheme() == "sylph" && request.url.host_str() == Some("ui");
-        match self.target_of(&webview) {
-            Some(Target::Shell) if !to_shell_files => request.deny(),
-            Some(Target::Page) if request.url.scheme() == "sylph" => request.deny(),
-            _ => request.allow(),
+        let allowed = if self.is_shell(&webview) {
+            to_shell_files
+        } else {
+            request.url.scheme() != "sylph"
+        };
+        if allowed {
+            request.allow();
+        } else {
+            request.deny();
         }
     }
 
@@ -410,23 +714,21 @@ impl App {
             window_context
                 .offscreen_context(PhysicalSize::new(size.width.max(1), size.height.max(1))),
         );
-        let page_context = Rc::new(window_context.offscreen_context(PhysicalSize::new(1, 1)));
-        let scale = Scale::new(window.scale_factor() as f32);
         let browser = Rc::new(Browser {
             window,
             servo,
             window_context,
             shell_context,
-            page_context,
             shell: RefCell::new(None),
-            page: RefCell::new(None),
+            tabs: RefCell::new(Vec::new()),
+            active: Cell::new(0),
+            next_tab: Cell::new(1),
+            quit: Cell::new(false),
             commands,
             shell_ready: Cell::new(false),
             preset: Cell::new(Preset::default()),
             toolbars: RefCell::new(Preset::default().toolbars(Platform::current())),
             compact: Cell::new(false),
-            loading: Cell::new(false),
-            title: RefCell::new(String::new()),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),
@@ -436,22 +738,14 @@ impl App {
         let shell_url = Url::parse(ui::SHELL_URL).map_err(|e| format!("shell url: {e}"))?;
         let shell = WebViewBuilder::new(&browser.servo, browser.shell_context.clone())
             .url(shell_url)
-            .hidpi_scale_factor(scale)
+            .hidpi_scale_factor(browser.scale())
             .delegate(browser.clone())
             .build();
         let _ = shell_id.set(shell.id());
         shell.show();
-
-        let page = WebViewBuilder::new(&browser.servo, browser.page_context.clone())
-            .url(url)
-            .hidpi_scale_factor(scale)
-            .delegate(browser.clone())
-            .build();
-        page.show();
-        page.set_focused(true);
-
         *browser.shell.borrow_mut() = Some(shell);
-        *browser.page.borrow_mut() = Some(page);
+
+        browser.open_tab(url);
         browser.relayout();
         Ok(browser)
     }
@@ -472,10 +766,13 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, _: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: Wake) {
         if let App::Running(browser) = self {
             browser.servo.spin_event_loop();
             browser.drain_commands();
+            if browser.quit.get() {
+                event_loop.exit();
+            }
         }
     }
 
@@ -488,27 +785,27 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => browser.redraw(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                let scale = Scale::new(browser.window.scale_factor() as f32);
-                for webview in [browser.shell(), browser.page()].into_iter().flatten() {
-                    webview.set_hidpi_scale_factor(scale);
+                let webviews: Vec<WebView> = browser
+                    .shell()
+                    .into_iter()
+                    .chain(browser.tabs.borrow().iter().map(|t| t.webview.clone()))
+                    .collect();
+                for webview in webviews {
+                    webview.set_hidpi_scale_factor(browser.scale());
                 }
                 browser.relayout();
             }
             WindowEvent::ModifiersChanged(m) => browser.modifiers.set(m.state()),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && browser.is_shortcut(code)
-                {
-                    if event.state == ElementState::Pressed
-                        && !event.repeat
-                        && let Some(command) = browser.shortcut(code)
-                    {
-                        browser.run(command);
-                    }
-                    return;
+                let pressed = event.state == ElementState::Pressed && !event.repeat;
+                let handled = match event.physical_key {
+                    PhysicalKey::Code(code) => browser.shortcut(code, pressed),
+                    _ => false,
+                };
+                if !handled {
+                    let key = engine::keyboard_event(&event, browser.modifiers.get());
+                    browser.send(browser.keyboard.get(), InputEvent::Keyboard(key));
                 }
-                let key = engine::keyboard_event(&event, browser.modifiers.get());
-                browser.send(browser.keyboard.get(), InputEvent::Keyboard(key));
             }
             WindowEvent::CursorMoved { position, .. } => {
                 browser.pointer.set(position);
@@ -556,6 +853,9 @@ impl ApplicationHandler<Wake> for App {
                 );
             }
             _ => {}
+        }
+        if browser.quit.get() {
+            event_loop.exit();
         }
     }
 }

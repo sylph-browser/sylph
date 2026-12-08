@@ -42,6 +42,9 @@ pub enum Command {
     ToggleCompact,
     NextPreset,
     FocusPage,
+    NewTab,
+    CloseTab(u64),
+    SelectTab(u64),
 }
 
 impl Command {
@@ -63,6 +66,9 @@ impl Command {
             "/compact" => Command::ToggleCompact,
             "/preset" => Command::NextPreset,
             "/focus-page" => Command::FocusPage,
+            "/new-tab" => Command::NewTab,
+            "/close-tab" => Command::CloseTab(query("id")?.parse().ok()?),
+            "/select-tab" => Command::SelectTab(query("id")?.parse().ok()?),
             _ => return None,
         })
     }
@@ -166,6 +172,14 @@ pub fn resolve_input(text: &str) -> Option<Url> {
     Some(search)
 }
 
+pub struct TabInfo {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub loading: bool,
+    pub crashed: bool,
+}
+
 pub struct ShellState<'a> {
     pub url: &'a str,
     pub title: &'a str,
@@ -173,6 +187,9 @@ pub struct ShellState<'a> {
     pub can_back: bool,
     pub can_forward: bool,
     pub compact: bool,
+    pub crashed: Option<&'a str>,
+    pub tabs: &'a [TabInfo],
+    pub active: u64,
     pub platform: &'static str,
     pub scale: f64,
     pub frame: &'a Frame,
@@ -185,15 +202,32 @@ impl ShellState<'_> {
         let mut out = String::from("{");
         let _ = write!(
             out,
-            "\"url\":{},\"title\":{},\"loading\":{},\"canBack\":{},\"canForward\":{},\"compact\":{},\"platform\":{},\"bars\":[",
+            "\"url\":{},\"title\":{},\"loading\":{},\"canBack\":{},\"canForward\":{},\"compact\":{},\"crashed\":{},\"platform\":{},\"active\":{},\"tabs\":[",
             quote(self.url),
             quote(self.title),
             self.loading,
             self.can_back,
             self.can_forward,
             self.compact,
+            self.crashed.map_or_else(|| "null".to_owned(), quote),
             quote(self.platform),
+            self.active,
         );
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"id\":{},\"title\":{},\"url\":{},\"loading\":{},\"crashed\":{}}}",
+                tab.id,
+                quote(&tab.title),
+                quote(&tab.url),
+                tab.loading,
+                tab.crashed
+            );
+        }
+        out.push_str("],\"bars\":[");
         for (i, placed) in self.frame.bars.iter().enumerate() {
             let Some(bar) = self.toolbars.bars.get(placed.index) else {
                 continue;
@@ -288,6 +322,11 @@ mod tests {
             Some(Command::Navigate("https://example.org/?a=1".into()))
         );
         assert_eq!(cmd("sylph://cmd/navigate"), None);
+        assert_eq!(
+            cmd("sylph://cmd/close-tab?id=7"),
+            Some(Command::CloseTab(7))
+        );
+        assert_eq!(cmd("sylph://cmd/select-tab?id=x"), None);
         assert_eq!(cmd("sylph://cmd/nope"), None);
         assert_eq!(cmd("sylph://ui/back"), None);
         assert_eq!(cmd("https://cmd/back"), None);
@@ -335,6 +374,15 @@ mod tests {
             can_back: false,
             can_forward: false,
             compact: false,
+            crashed: Some("panic"),
+            tabs: &[TabInfo {
+                id: 3,
+                title: "Servo".into(),
+                url: "https://servo.org/".into(),
+                loading: true,
+                crashed: false,
+            }],
+            active: 3,
             platform: "windows",
             scale: 2.0,
             frame: &frame,
@@ -343,6 +391,9 @@ mod tests {
         .to_json();
         assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));
         assert!(json.contains("\"items\":[\"tabs\",\"window-controls\"]"));
+        assert!(json.contains(
+            "\"crashed\":\"panic\",\"platform\":\"windows\",\"active\":3,\"tabs\":[{\"id\":3,"
+        ));
         assert!(json.ends_with("}}"));
     }
 }

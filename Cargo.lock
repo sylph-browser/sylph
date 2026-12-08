@@ -7375,12 +7375,17 @@ dependencies = [
  "rustls",
  "servo",
  "sylph-layout",
+ "sylph-tabs",
  "url",
  "winit",
 ]
 
 [[package]]
 name = "sylph-layout"
+version = "0.1.0"
+
+[[package]]
+name = "sylph-tabs"
 version = "0.1.0"
 
 [[package]]

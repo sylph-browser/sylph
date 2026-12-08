@@ -14,7 +14,9 @@ sylph is an open-source desktop web browser written in Rust and built to run on 
 
 ## What it does today
 
-sylph opens one window with tabs. Each tab is its own Servo webview; background tabs are hidden, so Servo stops animating them, and a tab that crashes shows a crash page with a reload button while the other tabs keep running. Links that open a new window open as a new tab. The browser interface around it is HTML and CSS, drawn by a second Servo webview and served from an internal `sylph://` scheme, so it can be restyled like a web page.
+sylph opens one window with tabs. Each tab is its own Servo webview; background tabs are hidden, so Servo stops animating them, and a tab that crashes shows a crash page with a reload button while the other tabs keep running. Links that open a new window open as a new tab, next to the tab that opened them. The browser interface around it is HTML and CSS, drawn by a second Servo webview and served from an internal `sylph://` scheme, so it can be restyled like a web page.
+
+In the sidebar, tabs can be pinned to the essentials grid at the top or grouped into folders, which open and close and can be renamed. Drag a tab onto the grid, onto a folder or between other tabs to move it; right-click a tab or a folder for the same actions. In a top tab strip, pinned tabs show as icons at the front.
 
 Toolbars sit on any edge of the window and can be combined. Six presets set them up:
 
@@ -68,6 +70,7 @@ cargo test --workspace
 | `crates/sylph` | The browser binary: window, Servo webviews, input routing and the `sylph://` scheme |
 | `crates/sylph/ui` | The browser interface in HTML, CSS and JavaScript |
 | `crates/sylph-layout` | Toolbars, presets and window layout, with unit tests |
+| `crates/sylph-tabs` | Tab order: essentials, folders and loose tabs, with unit tests |
 | `assets/brand` | Logo, icon and wordmark in SVG, plus PNG and ICO exports |
 
 ## Contributing

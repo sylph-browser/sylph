@@ -18,6 +18,7 @@ use servo::{
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use sylph_layout::{Frame, Metrics, Platform, Preset, Rect, Toolbars, arrange};
+use sylph_tabs::{Place, Strip};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -56,6 +57,7 @@ struct Browser {
     shell_context: Rc<OffscreenRenderingContext>,
     shell: RefCell<Option<WebView>>,
     tabs: RefCell<Vec<Tab>>,
+    strip: RefCell<Strip>,
     active: Cell<usize>,
     next_tab: Cell<u64>,
     quit: Cell<bool>,
@@ -224,14 +226,18 @@ impl Browser {
             let url_of =
                 |webview: &WebView| webview.url().map(|u| u.to_string()).unwrap_or_default();
             let url = page.map(url_of).unwrap_or_default();
-            let infos: Vec<TabInfo> = tabs
-                .iter()
+            let strip = self.strip.borrow();
+            let infos: Vec<TabInfo> = strip
+                .order()
+                .into_iter()
+                .filter_map(|id| tabs.iter().find(|t| t.id == id))
                 .map(|t| TabInfo {
                     id: t.id,
                     title: t.title.clone(),
                     url: url_of(&t.webview),
                     loading: t.loading,
                     crashed: t.crashed.is_some(),
+                    place: strip.place(t.id).unwrap_or(Place::Loose),
                 })
                 .collect();
             let frame = self.frame();
@@ -245,6 +251,7 @@ impl Browser {
                 compact: self.compact.get(),
                 crashed: active.and_then(|t| t.crashed.as_deref()),
                 tabs: &infos,
+                folders: strip.folders(),
                 active: active.map_or(0, |t| t.id),
                 platform: match Platform::current() {
                     Platform::Windows => "windows",
@@ -340,35 +347,44 @@ impl Browser {
             .hidpi_scale_factor(self.scale())
             .delegate(delegate)
             .build();
-        self.insert_tab(webview, context);
+        self.insert_tab(webview, context, None);
     }
 
-    /// Adds a tab right after the active one and switches to it.
-    fn insert_tab(&self, webview: WebView, context: Rc<OffscreenRenderingContext>) {
+    /// Adds a tab and switches to it. The strip decides where it shows up:
+    /// next to its opener, or at the end of the loose tabs.
+    fn insert_tab(
+        &self,
+        webview: WebView,
+        context: Rc<OffscreenRenderingContext>,
+        opener: Option<u64>,
+    ) {
         let id = self.next_tab.get();
         self.next_tab.set(id + 1);
         webview.hide();
+        self.strip.borrow_mut().add(id, opener);
         let index = {
             let mut tabs = self.tabs.borrow_mut();
-            let index = if tabs.is_empty() {
-                0
-            } else {
-                self.active.get() + 1
-            };
-            tabs.insert(
-                index,
-                Tab {
-                    id,
-                    webview,
-                    context,
-                    title: String::new(),
-                    loading: true,
-                    crashed: None,
-                },
-            );
-            index
+            tabs.push(Tab {
+                id,
+                webview,
+                context,
+                title: String::new(),
+                loading: true,
+                crashed: None,
+            });
+            tabs.len() - 1
         };
         self.select(index);
+    }
+
+    fn active_id(&self) -> Option<u64> {
+        self.tabs.borrow().get(self.active.get()).map(|t| t.id)
+    }
+
+    fn select_id(&self, id: u64) {
+        if let Some(index) = self.index_of_id(id) {
+            self.select(index);
+        }
     }
 
     fn select(&self, index: usize) {
@@ -402,10 +418,23 @@ impl Browser {
             }
             tabs.remove(index)
         };
+        // The tab shown next is the one below the closed one in the sidebar,
+        // or the one above it if it was the last.
+        let next = {
+            let mut strip = self.strip.borrow_mut();
+            let order = strip.order();
+            let at = order.iter().position(|&id| id == removed.id);
+            strip.remove(removed.id);
+            at.and_then(|at| {
+                order
+                    .get(at + 1)
+                    .or_else(|| at.checked_sub(1).and_then(|before| order.get(before)))
+                    .copied()
+            })
+        };
         // Dropping the last handle closes the webview in Servo.
         drop(removed);
-        let len = self.tabs.borrow().len();
-        if len == 0 {
+        if self.tabs.borrow().is_empty() {
             self.quit.set(true);
             return;
         }
@@ -416,17 +445,35 @@ impl Browser {
         } else if index == active {
             // The closed tab is gone, so there is nothing to hide in select().
             self.active.set(usize::MAX);
-            self.select(index.min(len - 1));
+            let fallback = self.tabs.borrow().first().map(|t| t.id);
+            if let Some(id) = next.or(fallback) {
+                self.select_id(id);
+            }
         } else {
             self.push_state();
         }
     }
 
     fn cycle_tabs(&self, step: isize) {
-        let len = self.tabs.borrow().len() as isize;
+        let order = self.strip.borrow().order();
+        let len = order.len() as isize;
+        let Some(at) = self
+            .active_id()
+            .and_then(|id| order.iter().position(|&o| o == id))
+        else {
+            return;
+        };
         if len > 1 {
-            let next = (self.active.get() as isize + step).rem_euclid(len);
-            self.select(next as usize);
+            let next = (at as isize + step).rem_euclid(len) as usize;
+            self.select_id(order[next]);
+        }
+    }
+
+    /// Applies a change to the strip and shows it in the shell.
+    fn edit_strip(&self, change: impl FnOnce(&mut Strip) -> bool) {
+        let changed = change(&mut self.strip.borrow_mut());
+        if changed {
+            self.push_state();
         }
     }
 
@@ -483,11 +530,18 @@ impl Browser {
                     self.close_tab(index);
                 }
             }
-            Command::SelectTab(id) => {
-                if let Some(index) = self.index_of_id(id) {
-                    self.select(index);
-                }
+            Command::SelectTab(id) => self.select_id(id),
+            Command::MoveTab { id, to, before } => {
+                self.edit_strip(|s| s.move_tab(id, to, before));
             }
+            Command::PinTab(id) => self.edit_strip(|s| s.pin(id)),
+            Command::UnpinTab(id) => self.edit_strip(|s| s.unpin(id)),
+            Command::NewFolder(tab) => {
+                self.edit_strip(|s| s.new_folder("New folder", tab).is_some());
+            }
+            Command::RenameFolder(id, name) => self.edit_strip(|s| s.rename_folder(id, &name)),
+            Command::SetFolderOpen(id, open) => self.edit_strip(|s| s.set_folder_open(id, open)),
+            Command::RemoveFolder(id) => self.edit_strip(|s| s.remove_folder(id)),
         }
     }
 
@@ -533,10 +587,16 @@ impl Browser {
             _ => match digit(key) {
                 Some(n) if ctrl => {
                     if pressed {
-                        let len = self.tabs.borrow().len();
+                        let order = self.strip.borrow().order();
                         // Ctrl+9 always means the last tab.
-                        let index = if n == 9 { len.saturating_sub(1) } else { n - 1 };
-                        self.select(index);
+                        let tab = if n == 9 {
+                            order.last()
+                        } else {
+                            order.get(n - 1)
+                        };
+                        if let Some(&id) = tab {
+                            self.select_id(id);
+                        }
                     }
                     None
                 }
@@ -622,16 +682,16 @@ impl WebViewDelegate for Browser {
 
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         // Only pages may open windows; the shell never needs one.
-        if self.tab_index(&parent).is_none() {
+        let Some(opener) = self.tab_index(&parent).map(|i| self.tabs.borrow()[i].id) else {
             return;
-        }
+        };
         let context = self.new_context();
         let webview = request
             .builder(context.clone())
             .hidpi_scale_factor(self.scale())
             .delegate(parent.delegate())
             .build();
-        self.insert_tab(webview, context);
+        self.insert_tab(webview, context, Some(opener));
     }
 
     fn request_navigation(&self, webview: WebView, request: NavigationRequest) {
@@ -721,6 +781,7 @@ impl App {
             shell_context,
             shell: RefCell::new(None),
             tabs: RefCell::new(Vec::new()),
+            strip: RefCell::new(Strip::new()),
             active: Cell::new(0),
             next_tab: Cell::new(1),
             quit: Cell::new(false),

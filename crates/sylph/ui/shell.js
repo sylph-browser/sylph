@@ -97,6 +97,8 @@ function build(item, vertical) {
       tabs.append(add);
       return tabs;
     }
+    case "essentials":
+      return el("div", "essentials");
     case "workspaces": {
       const ws = el("div", "workspaces");
       ws.append(el("span", "workspace", "Home"));
@@ -145,44 +147,6 @@ function rebuild() {
   }
 }
 
-function tabNode(tab) {
-  const blank = !tab.url || tab.url === "about:blank";
-  const host = blank ? "" : hostOf(tab.url);
-  const node = el("div", "tab");
-  node.classList.toggle("active", tab.id === state.active);
-  node.classList.toggle("loading", tab.loading);
-  node.classList.toggle("crashed", tab.crashed);
-  node.title = tab.title || tab.url;
-
-  const favicon = el("div", "favicon");
-  if (tab.crashed) favicon.innerHTML = svg("crash");
-  else if (blank) favicon.classList.add("blank");
-  else favicon.textContent = (host.replace(/^www\./, "")[0] || "s").toUpperCase();
-  const text = el("div", "text");
-  const title = el("span", "title");
-  title.textContent = tab.title || host || "New tab";
-  const hostLine = el("span", "host");
-  hostLine.textContent = host;
-  text.append(title, hostLine);
-
-  const close = iconButton("close", "Close tab (Ctrl+W)", (event) => {
-    event.stopPropagation();
-    send("close-tab", { id: tab.id });
-  });
-  close.classList.add("close");
-
-  node.append(favicon, text, close);
-  node.addEventListener("click", () => send("select-tab", { id: tab.id }));
-  node.addEventListener("auxclick", (event) => {
-    if (event.button === 1) send("close-tab", { id: tab.id });
-  });
-  return node;
-}
-
-function renderTabs(list) {
-  list.replaceChildren(...state.tabs.map(tabNode));
-}
-
 function renderCrash() {
   const panel = document.getElementById("crash");
   panel.hidden = state.crashed === null;
@@ -202,7 +166,7 @@ function refresh() {
     lock.classList.toggle("secure", secure);
     lock.innerHTML = svg(secure ? "lock" : "globe");
   }
-  for (const list of document.querySelectorAll(".tab-list")) renderTabs(list);
+  renderTabs();
   renderCrash();
   for (const button of document.querySelectorAll('.nav button[title^="Back"]')) button.disabled = !state.canBack;
   for (const button of document.querySelectorAll('.nav button[title^="Forward"]')) button.disabled = !state.canForward;

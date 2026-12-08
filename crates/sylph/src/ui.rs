@@ -10,6 +10,7 @@ use servo::protocol_handler::{
     ResourceFetchTiming, Response, ResponseBody,
 };
 use sylph_layout::{Edge, Frame, Item, Rect, Toolbars};
+use sylph_tabs::{Folder, Place};
 use url::Url;
 
 pub const SHELL_URL: &str = "sylph://ui/shell.html";
@@ -30,6 +31,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../ui/shell.js"),
     ),
+    (
+        "/tabs.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/tabs.js"),
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +51,38 @@ pub enum Command {
     NewTab,
     CloseTab(u64),
     SelectTab(u64),
+    MoveTab {
+        id: u64,
+        to: Place,
+        before: Option<u64>,
+    },
+    PinTab(u64),
+    UnpinTab(u64),
+    NewFolder(u64),
+    RenameFolder(u64, String),
+    SetFolderOpen(u64, bool),
+    RemoveFolder(u64),
+}
+
+/// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
+fn parse_place(text: &str) -> Option<Place> {
+    match text {
+        "essentials" => Some(Place::Essentials),
+        "loose" => Some(Place::Loose),
+        _ => text
+            .strip_prefix("folder-")?
+            .parse()
+            .ok()
+            .map(Place::Folder),
+    }
+}
+
+fn place_json(place: Place) -> String {
+    match place {
+        Place::Essentials => "\"essentials\"".to_owned(),
+        Place::Loose => "\"loose\"".to_owned(),
+        Place::Folder(id) => format!("\"folder-{id}\""),
+    }
 }
 
 impl Command {
@@ -57,6 +95,7 @@ impl Command {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.into_owned())
         };
+        let id = |key: &str| query(key)?.parse::<u64>().ok();
         Some(match url.path() {
             "/ready" => Command::Ready,
             "/navigate" => Command::Navigate(query("to")?),
@@ -67,8 +106,19 @@ impl Command {
             "/preset" => Command::NextPreset,
             "/focus-page" => Command::FocusPage,
             "/new-tab" => Command::NewTab,
-            "/close-tab" => Command::CloseTab(query("id")?.parse().ok()?),
-            "/select-tab" => Command::SelectTab(query("id")?.parse().ok()?),
+            "/close-tab" => Command::CloseTab(id("id")?),
+            "/select-tab" => Command::SelectTab(id("id")?),
+            "/move-tab" => Command::MoveTab {
+                id: id("id")?,
+                to: parse_place(&query("to")?)?,
+                before: id("before"),
+            },
+            "/pin-tab" => Command::PinTab(id("id")?),
+            "/unpin-tab" => Command::UnpinTab(id("id")?),
+            "/new-folder" => Command::NewFolder(id("tab")?),
+            "/rename-folder" => Command::RenameFolder(id("id")?, query("name")?),
+            "/open-folder" => Command::SetFolderOpen(id("id")?, query("open")? == "1"),
+            "/remove-folder" => Command::RemoveFolder(id("id")?),
             _ => return None,
         })
     }
@@ -178,6 +228,7 @@ pub struct TabInfo {
     pub url: String,
     pub loading: bool,
     pub crashed: bool,
+    pub place: Place,
 }
 
 pub struct ShellState<'a> {
@@ -188,7 +239,9 @@ pub struct ShellState<'a> {
     pub can_forward: bool,
     pub compact: bool,
     pub crashed: Option<&'a str>,
+    /// In display order.
     pub tabs: &'a [TabInfo],
+    pub folders: &'a [Folder],
     pub active: u64,
     pub platform: &'static str,
     pub scale: f64,
@@ -219,12 +272,26 @@ impl ShellState<'_> {
             }
             let _ = write!(
                 out,
-                "{{\"id\":{},\"title\":{},\"url\":{},\"loading\":{},\"crashed\":{}}}",
+                "{{\"id\":{},\"title\":{},\"url\":{},\"loading\":{},\"crashed\":{},\"place\":{}}}",
                 tab.id,
                 quote(&tab.title),
                 quote(&tab.url),
                 tab.loading,
-                tab.crashed
+                tab.crashed,
+                place_json(tab.place)
+            );
+        }
+        out.push_str("],\"folders\":[");
+        for (i, folder) in self.folders.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"id\":{},\"name\":{},\"open\":{}}}",
+                place_json(Place::Folder(folder.id)),
+                quote(&folder.name),
+                folder.open
             );
         }
         out.push_str("],\"bars\":[");
@@ -327,6 +394,31 @@ mod tests {
             Some(Command::CloseTab(7))
         );
         assert_eq!(cmd("sylph://cmd/select-tab?id=x"), None);
+        assert_eq!(
+            cmd("sylph://cmd/move-tab?id=4&to=folder-2&before=9"),
+            Some(Command::MoveTab {
+                id: 4,
+                to: Place::Folder(2),
+                before: Some(9)
+            })
+        );
+        assert_eq!(
+            cmd("sylph://cmd/move-tab?id=4&to=essentials"),
+            Some(Command::MoveTab {
+                id: 4,
+                to: Place::Essentials,
+                before: None
+            })
+        );
+        assert_eq!(cmd("sylph://cmd/move-tab?id=4&to=folder-x"), None);
+        assert_eq!(
+            cmd("sylph://cmd/rename-folder?id=2&name=Work%20stuff"),
+            Some(Command::RenameFolder(2, "Work stuff".into()))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/open-folder?id=2&open=0"),
+            Some(Command::SetFolderOpen(2, false))
+        );
         assert_eq!(cmd("sylph://cmd/nope"), None);
         assert_eq!(cmd("sylph://ui/back"), None);
         assert_eq!(cmd("https://cmd/back"), None);
@@ -381,6 +473,12 @@ mod tests {
                 url: "https://servo.org/".into(),
                 loading: true,
                 crashed: false,
+                place: Place::Folder(2),
+            }],
+            folders: &[Folder {
+                id: 2,
+                name: "Rust \"docs\"".into(),
+                open: false,
             }],
             active: 3,
             platform: "windows",
@@ -389,6 +487,7 @@ mod tests {
             toolbars: &toolbars,
         }
         .to_json();
+        assert!(json.contains("\"crashed\":false,\"place\":\"folder-2\"}],\"folders\":[{\"id\":\"folder-2\",\"name\":\"Rust \\\"docs\\\"\",\"open\":false}]"));
         assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));
         assert!(json.contains("\"items\":[\"tabs\",\"window-controls\"]"));
         assert!(json.contains(

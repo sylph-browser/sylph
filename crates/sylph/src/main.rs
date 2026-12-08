@@ -244,6 +244,7 @@ impl Browser {
                     place: strip.place(t.id).unwrap_or(Place::Loose),
                 })
                 .collect();
+            let folders: Vec<_> = strip.visible_folders().into_iter().cloned().collect();
             let frame = self.frame();
             let toolbars = self.toolbars.borrow();
             let state = ShellState {
@@ -255,7 +256,9 @@ impl Browser {
                 compact: self.compact.get(),
                 crashed: active.and_then(|t| t.crashed.as_deref()),
                 tabs: &infos,
-                folders: strip.folders(),
+                folders: &folders,
+                workspaces: strip.workspaces(),
+                workspace: strip.active_workspace(),
                 active: active.map_or(0, |t| t.id),
                 platform: match Platform::current() {
                     Platform::Windows => "windows",
@@ -396,6 +399,15 @@ impl Browser {
         let (old, new) = {
             let tabs = self.tabs.borrow();
             let Some(new) = tabs.get(index) else { return };
+            let mut strip = self.strip.borrow_mut();
+            // A tab from another workspace brings its workspace along.
+            if let Some(workspace) = strip
+                .workspace_of(new.id)
+                .filter(|_| !strip.is_visible(new.id))
+            {
+                strip.switch_workspace(workspace);
+            }
+            strip.focus(new.id);
             let old = tabs
                 .get(self.active.get())
                 .filter(|_| self.active.get() != index)
@@ -450,9 +462,10 @@ impl Browser {
         } else if index == active {
             // The closed tab is gone, so there is nothing to hide in select().
             self.active.set(usize::MAX);
-            let fallback = self.tabs.borrow().first().map(|t| t.id);
-            if let Some(id) = next.or(fallback) {
-                self.select_id(id);
+            // The last tab of a workspace makes way for a new one.
+            match next {
+                Some(id) => self.select_id(id),
+                None => self.new_tab(),
             }
         } else {
             self.push_state();
@@ -471,6 +484,35 @@ impl Browser {
         if len > 1 {
             let next = (at as isize + step).rem_euclid(len) as usize;
             self.select_id(order[next]);
+        }
+    }
+
+    fn new_tab(&self) {
+        if let Ok(url) = Url::parse(NEW_TAB) {
+            self.open_tab(url);
+            self.focus_address();
+        }
+    }
+
+    fn switch_workspace(&self, id: u64) {
+        if self.strip.borrow_mut().switch_workspace(id) {
+            self.show_workspace();
+        }
+    }
+
+    /// Shows the active workspace: keeps the current tab if it belongs there,
+    /// otherwise picks the one last shown there, or opens a new tab.
+    fn show_workspace(&self) {
+        let (keep, shown) = {
+            let strip = self.strip.borrow();
+            let keep = self
+                .active_id()
+                .filter(|&id| strip.is_visible(id) && strip.place(id) != Some(Place::Essentials));
+            (keep, strip.shown_tab(strip.active_workspace()))
+        };
+        match keep.or(shown) {
+            Some(id) => self.select_id(id),
+            None => self.new_tab(),
         }
     }
 
@@ -524,12 +566,7 @@ impl Browser {
             }
             Command::NextPreset => self.apply_preset(self.preset.get().next()),
             Command::FocusPage => self.focus(Target::Page),
-            Command::NewTab => {
-                if let Ok(url) = Url::parse(NEW_TAB) {
-                    self.open_tab(url);
-                    self.focus_address();
-                }
-            }
+            Command::NewTab => self.new_tab(),
             Command::CloseTab(id) => {
                 if let Some(index) = self.index_of_id(id) {
                     self.close_tab(index);
@@ -547,6 +584,30 @@ impl Browser {
             Command::RenameFolder(id, name) => self.edit_strip(|s| s.rename_folder(id, &name)),
             Command::SetFolderOpen(id, open) => self.edit_strip(|s| s.set_folder_open(id, open)),
             Command::RemoveFolder(id) => self.edit_strip(|s| s.remove_folder(id)),
+            Command::NewWorkspace => {
+                let id = self.strip.borrow_mut().new_workspace();
+                self.switch_workspace(id);
+            }
+            Command::SwitchWorkspace(id) => self.switch_workspace(id),
+            Command::RenameWorkspace(id, name) => {
+                self.edit_strip(|s| s.rename_workspace(id, &name));
+            }
+            Command::SetWorkspaceIcon(id, icon) => {
+                self.edit_strip(|s| s.set_workspace_icon(id, &icon));
+            }
+            Command::SetWorkspaceAccent(id, accent) => {
+                self.edit_strip(|s| s.set_workspace_accent(id, &accent));
+            }
+            Command::RemoveWorkspace(id) => {
+                if self.strip.borrow_mut().remove_workspace(id) {
+                    self.show_workspace();
+                }
+            }
+            Command::MoveToWorkspace { tab, workspace } => {
+                if self.strip.borrow_mut().move_to_workspace(tab, workspace) {
+                    self.show_workspace();
+                }
+            }
         }
     }
 
@@ -590,6 +651,27 @@ impl Browser {
                 None
             }
             _ => match digit(key) {
+                Some(n) if m.alt_key() && !ctrl => {
+                    if pressed {
+                        let workspaces: Vec<u64> = self
+                            .strip
+                            .borrow()
+                            .workspaces()
+                            .iter()
+                            .map(|w| w.id)
+                            .collect();
+                        // Alt+9 always means the last workspace.
+                        let id = if n == 9 {
+                            workspaces.last()
+                        } else {
+                            workspaces.get(n - 1)
+                        };
+                        if let Some(&id) = id {
+                            self.switch_workspace(id);
+                        }
+                    }
+                    None
+                }
                 Some(n) if ctrl => {
                     if pressed {
                         let order = self.strip.borrow().order();

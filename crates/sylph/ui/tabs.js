@@ -176,9 +176,13 @@ function openMenu(x, y, entries) {
     menu.append(item);
   }
   document.body.append(menu);
+  placeMenu(x, y);
+}
+
+function placeMenu(x, y) {
   const box = menu.getBoundingClientRect();
-  menu.style.left = Math.min(x, innerWidth - box.width - 6) + "px";
-  menu.style.top = Math.min(y, innerHeight - box.height - 6) + "px";
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - box.width - 6)) + "px";
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - box.height - 6)) + "px";
 }
 
 function tabMenu(id, place) {
@@ -188,6 +192,13 @@ function tabMenu(id, place) {
   entries.push(["Add to new folder", () => send("new-folder", { tab: id })]);
   if (place.startsWith("folder-")) {
     entries.push(["Remove from folder", () => send("move-tab", { id, to: "loose" })]);
+  }
+  if (place !== "essentials") {
+    for (const ws of state.workspaces) {
+      if (ws.id !== state.workspace) {
+        entries.push([`Move to ${ws.name}`, () => send("move-to-workspace", { id, workspace: ws.id })]);
+      }
+    }
   }
   entries.push(["Close tab", () => send("close-tab", { id })]);
   return entries;

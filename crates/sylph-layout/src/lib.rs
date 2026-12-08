@@ -140,7 +140,7 @@ impl Preset {
         use Item::*;
         let bars = match self {
             Preset::Breeze => vec![
-                Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(Edge::Left, 248.0, [Essentials, Tabs, Workspaces]),
                 Bar::new(
                     Edge::Top,
                     44.0,
@@ -151,7 +151,7 @@ impl Preset {
                 Edge::Left,
                 248.0,
                 [
-                    Workspaces, Navigation, Address, Essentials, Tabs, Extensions,
+                    Navigation, Address, Essentials, Tabs, Workspaces, Extensions,
                 ],
             )],
             Preset::Classic => vec![
@@ -164,7 +164,7 @@ impl Preset {
             ],
             Preset::Calm => vec![Bar::new(Edge::Top, 40.0, [Navigation, Address])],
             Preset::Mirror => vec![
-                Bar::new(Edge::Right, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(Edge::Right, 248.0, [Essentials, Tabs, Workspaces]),
                 Bar::new(
                     Edge::Top,
                     44.0,
@@ -172,7 +172,7 @@ impl Preset {
                 ),
             ],
             Preset::Layers => vec![
-                Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
+                Bar::new(Edge::Left, 248.0, [Essentials, Tabs, Workspaces]),
                 Bar::new(Edge::Top, 44.0, [SidebarToggle, Navigation, Address]),
                 Bar::new(Edge::Bottom, 32.0, [Spacer, Extensions, Downloads]),
             ],

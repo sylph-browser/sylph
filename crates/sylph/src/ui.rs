@@ -10,7 +10,7 @@ use servo::protocol_handler::{
     ResourceFetchTiming, Response, ResponseBody,
 };
 use sylph_layout::{Edge, Frame, Item, Rect, Toolbars};
-use sylph_tabs::{Folder, Place};
+use sylph_tabs::{Folder, Place, Workspace};
 use url::Url;
 
 pub const SHELL_URL: &str = "sylph://ui/shell.html";
@@ -35,6 +35,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/tabs.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../ui/tabs.js"),
+    ),
+    (
+        "/workspaces.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/workspaces.js"),
     ),
 ];
 
@@ -62,6 +67,16 @@ pub enum Command {
     RenameFolder(u64, String),
     SetFolderOpen(u64, bool),
     RemoveFolder(u64),
+    NewWorkspace,
+    SwitchWorkspace(u64),
+    RenameWorkspace(u64, String),
+    SetWorkspaceIcon(u64, String),
+    SetWorkspaceAccent(u64, String),
+    RemoveWorkspace(u64),
+    MoveToWorkspace {
+        tab: u64,
+        workspace: u64,
+    },
 }
 
 /// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
@@ -75,6 +90,14 @@ fn parse_place(text: &str) -> Option<Place> {
             .ok()
             .map(Place::Folder),
     }
+}
+
+fn is_icon_name(text: &str) -> bool {
+    (1..=24).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+}
+
+fn is_hex_colour(text: &str) -> bool {
+    text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn place_json(place: Place) -> String {
@@ -119,6 +142,21 @@ impl Command {
             "/rename-folder" => Command::RenameFolder(id("id")?, query("name")?),
             "/open-folder" => Command::SetFolderOpen(id("id")?, query("open")? == "1"),
             "/remove-folder" => Command::RemoveFolder(id("id")?),
+            "/new-workspace" => Command::NewWorkspace,
+            "/switch-workspace" => Command::SwitchWorkspace(id("id")?),
+            "/rename-workspace" => Command::RenameWorkspace(id("id")?, query("name")?),
+            "/workspace-icon" => {
+                Command::SetWorkspaceIcon(id("id")?, query("icon").filter(|i| is_icon_name(i))?)
+            }
+            "/workspace-accent" => Command::SetWorkspaceAccent(
+                id("id")?,
+                query("accent").filter(|a| is_hex_colour(a))?,
+            ),
+            "/remove-workspace" => Command::RemoveWorkspace(id("id")?),
+            "/move-to-workspace" => Command::MoveToWorkspace {
+                tab: id("id")?,
+                workspace: id("workspace")?,
+            },
             _ => return None,
         })
     }
@@ -242,7 +280,10 @@ pub struct ShellState<'a> {
     pub crashed: Option<&'a str>,
     /// In display order.
     pub tabs: &'a [TabInfo],
+    /// The active workspace's folders.
     pub folders: &'a [Folder],
+    pub workspaces: &'a [Workspace],
+    pub workspace: u64,
     pub active: u64,
     pub platform: &'static str,
     pub scale: f64,
@@ -296,6 +337,20 @@ impl ShellState<'_> {
                 place_json(Place::Folder(folder.id)),
                 quote(&folder.name),
                 folder.open
+            );
+        }
+        let _ = write!(out, "],\"workspace\":{},\"workspaces\":[", self.workspace);
+        for (i, workspace) in self.workspaces.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"id\":{},\"name\":{},\"icon\":{},\"accent\":{}}}",
+                workspace.id,
+                quote(&workspace.name),
+                quote(&workspace.icon),
+                quote(&workspace.accent)
             );
         }
         out.push_str("],\"bars\":[");
@@ -423,6 +478,30 @@ mod tests {
             cmd("sylph://cmd/open-folder?id=2&open=0"),
             Some(Command::SetFolderOpen(2, false))
         );
+        assert_eq!(
+            cmd("sylph://cmd/switch-workspace?id=3"),
+            Some(Command::SwitchWorkspace(3))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/workspace-icon?id=3&icon=briefcase"),
+            Some(Command::SetWorkspaceIcon(3, "briefcase".into()))
+        );
+        assert_eq!(cmd("sylph://cmd/workspace-icon?id=3&icon=%3Cb%3E"), None);
+        assert_eq!(
+            cmd("sylph://cmd/workspace-accent?id=3&accent=%230E8A5F"),
+            Some(Command::SetWorkspaceAccent(3, "#0E8A5F".into()))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/workspace-accent?id=3&accent=red;x:y"),
+            None
+        );
+        assert_eq!(
+            cmd("sylph://cmd/move-to-workspace?id=5&workspace=2"),
+            Some(Command::MoveToWorkspace {
+                tab: 5,
+                workspace: 2
+            })
+        );
         assert_eq!(cmd("sylph://cmd/nope"), None);
         assert_eq!(cmd("sylph://ui/back"), None);
         assert_eq!(cmd("https://cmd/back"), None);
@@ -484,7 +563,15 @@ mod tests {
                 id: 2,
                 name: "Rust \"docs\"".into(),
                 open: false,
+                workspace: 1,
             }],
+            workspaces: &[Workspace {
+                id: 1,
+                name: "Home".into(),
+                icon: "home".into(),
+                accent: "#5A5BE0".into(),
+            }],
+            workspace: 1,
             active: 3,
             platform: "windows",
             scale: 2.0,
@@ -499,6 +586,9 @@ mod tests {
             "\"crashed\":\"panic\",\"platform\":\"windows\",\"active\":3,\"tabs\":[{\"id\":3,"
         ));
         assert!(json.contains("\"favicon\":null,\"loading\":true"));
+        assert!(json.contains(
+            "\"workspace\":1,\"workspaces\":[{\"id\":1,\"name\":\"Home\",\"icon\":\"home\",\"accent\":\"#5A5BE0\"}],\"bars\""
+        ));
         assert!(json.ends_with("}}"));
     }
 }

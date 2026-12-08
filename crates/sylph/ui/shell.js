@@ -12,6 +12,14 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   close: '<path d="M7 7l10 10M17 7L7 17"/>',
   crash: '<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17.5v.01"/>',
+  home: '<path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
+  briefcase: '<rect x="3.5" y="7.5" width="17" height="12" rx="2"/><path d="M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5M3.5 13h17"/>',
+  code: '<path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/>',
+  book: '<path d="M5 4.5h10a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3z"/><path d="M5 16.5a3 3 0 0 1 3-3h10"/>',
+  star: '<path d="M12 4l2.4 5 5.4.7-4 3.8 1 5.4L12 16.3 7.2 18.9l1-5.4-4-3.8 5.4-.7z"/>',
+  leaf: '<path d="M5 19c0-8 5-13 14-14 0 9-5 14-12 14z"/><path d="M5 19l7-7"/>',
+  music: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  game: '<rect x="3" y="8" width="18" height="10" rx="5"/><path d="M8 11v4M6 13h4M15.5 12.5v.01M17.5 14.5v.01"/>',
 };
 
 const svg = (name) =>
@@ -99,11 +107,8 @@ function build(item, vertical) {
     }
     case "essentials":
       return el("div", "essentials");
-    case "workspaces": {
-      const ws = el("div", "workspaces");
-      ws.append(el("span", "workspace", "Home"));
-      return ws;
-    }
+    case "workspaces":
+      return el("div", "workspaces");
     case "sidebar-toggle":
       return iconButton("sidebar", "Compact mode (Ctrl+Alt+S)", () => send("compact"));
     case "extensions":
@@ -167,6 +172,8 @@ function refresh() {
     lock.innerHTML = svg(secure ? "lock" : "globe");
   }
   renderTabs();
+  renderWorkspaces();
+  refreshWorkspaceEditor();
   renderCrash();
   for (const button of document.querySelectorAll('.nav button[title^="Back"]')) button.disabled = !state.canBack;
   for (const button of document.querySelectorAll('.nav button[title^="Forward"]')) button.disabled = !state.canForward;

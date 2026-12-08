@@ -1,6 +1,8 @@
 //! Where each tab sits in the sidebar: the essentials grid at the top, a folder,
-//! or the loose list below. Tabs are referred to by id; the browser keeps the
-//! webviews and asks this crate for the order.
+//! or the loose list below. Folders and loose tabs belong to a workspace and
+//! only the active workspace's are shown; essentials are shared by all of them.
+//! Tabs are referred to by id; the browser keeps the webviews and asks this
+//! crate for the order.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
@@ -14,69 +16,153 @@ pub struct Folder {
     pub id: u64,
     pub name: String,
     pub open: bool,
+    pub workspace: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: u64,
+    pub name: String,
+    /// Name of one of the shell's workspace icons.
+    pub icon: String,
+    /// `#rrggbb`.
+    pub accent: String,
+}
+
+/// Icons and accents handed out to new workspaces, in turn.
+pub const ICONS: &[&str] = &[
+    "home",
+    "briefcase",
+    "code",
+    "book",
+    "star",
+    "leaf",
+    "music",
+    "game",
+];
+pub const ACCENTS: &[&str] = &[
+    "#5A5BE0", "#0E8A5F", "#D9480F", "#C2255C", "#1971C2", "#0C8599",
+];
+
+#[derive(Clone, Debug)]
+struct Entry {
+    tab: u64,
+    place: Place,
+    /// Meaningless for essentials, which show in every workspace.
+    workspace: u64,
 }
 
 /// Tab order. Within one place, tabs are shown in the order they appear in
-/// `entries`. Places are shown as essentials, then each folder in `folders`
-/// order, then loose tabs. A folder disappears when its last tab leaves.
-#[derive(Clone, Debug, Default)]
+/// `entries`. Places are shown as essentials, then each of the active
+/// workspace's folders in `folders` order, then its loose tabs. A folder
+/// disappears when its last tab leaves. There is always at least one workspace.
+#[derive(Clone, Debug)]
 pub struct Strip {
-    entries: Vec<(u64, Place)>,
+    entries: Vec<Entry>,
     folders: Vec<Folder>,
+    workspaces: Vec<Workspace>,
+    active: u64,
+    /// The tab last shown in each workspace.
+    recent: Vec<(u64, u64)>,
     next_folder: u64,
+    next_workspace: u64,
+}
+
+impl Default for Strip {
+    fn default() -> Strip {
+        Strip::new()
+    }
 }
 
 impl Strip {
     pub fn new() -> Strip {
-        Strip::default()
+        let mut strip = Strip {
+            entries: Vec::new(),
+            folders: Vec::new(),
+            workspaces: Vec::new(),
+            active: 0,
+            recent: Vec::new(),
+            next_folder: 0,
+            next_workspace: 0,
+        };
+        strip.active = strip.add_workspace("Home", ICONS[0], ACCENTS[0]);
+        strip
     }
 
     pub fn place(&self, tab: u64) -> Option<Place> {
-        self.entries.iter().find(|(id, _)| *id == tab).map(|e| e.1)
+        self.entry(tab).map(|e| e.place)
     }
 
+    /// The workspace a tab belongs to; `None` for essentials and unknown tabs.
+    pub fn workspace_of(&self, tab: u64) -> Option<u64> {
+        self.entry(tab)
+            .filter(|e| e.place != Place::Essentials)
+            .map(|e| e.workspace)
+    }
+
+    /// Whether the tab shows in the active workspace.
+    pub fn is_visible(&self, tab: u64) -> bool {
+        self.entry(tab)
+            .is_some_and(|e| e.place == Place::Essentials || e.workspace == self.active)
+    }
+
+    /// Every folder, in every workspace.
     pub fn folders(&self) -> &[Folder] {
         &self.folders
+    }
+
+    /// The active workspace's folders, in order.
+    pub fn visible_folders(&self) -> Vec<&Folder> {
+        self.folders
+            .iter()
+            .filter(|f| f.workspace == self.active)
+            .collect()
     }
 
     pub fn folder(&self, id: u64) -> Option<&Folder> {
         self.folders.iter().find(|f| f.id == id)
     }
 
+    /// Tabs in `place`; for loose tabs, those of the active workspace.
     pub fn tabs_in(&self, place: Place) -> Vec<u64> {
-        self.entries
-            .iter()
-            .filter(|(_, p)| *p == place)
-            .map(|(id, _)| *id)
-            .collect()
+        self.tabs_in_workspace(place, self.active)
     }
 
-    /// Every tab in display order, including tabs in closed folders.
+    /// The active workspace's tabs in display order, including tabs in closed
+    /// folders, after the essentials.
     pub fn order(&self) -> Vec<u64> {
-        let mut order = self.tabs_in(Place::Essentials);
-        for folder in &self.folders {
-            order.extend(self.tabs_in(Place::Folder(folder.id)));
-        }
-        order.extend(self.tabs_in(Place::Loose));
-        order
+        self.order_of(self.active)
     }
 
     /// Adds a tab. A tab opened from a loose or foldered tab goes right after
-    /// it, in the same place; anything else goes to the end of the loose list.
+    /// it, in the same place; anything else goes to the end of the active
+    /// workspace's loose list.
     pub fn add(&mut self, tab: u64, opener: Option<u64>) {
         if self.place(tab).is_some() {
             return;
         }
         let next_to = opener.and_then(|o| {
             let index = self.index(o)?;
-            match self.entries[index].1 {
+            let e = &self.entries[index];
+            match e.place {
                 Place::Essentials => None,
-                place => Some((index + 1, place)),
+                place => Some((index + 1, place, e.workspace)),
             }
         });
         match next_to {
-            Some((index, place)) => self.entries.insert(index, (tab, place)),
-            None => self.entries.push((tab, Place::Loose)),
+            Some((index, place, workspace)) => self.entries.insert(
+                index,
+                Entry {
+                    tab,
+                    place,
+                    workspace,
+                },
+            ),
+            None => self.entries.push(Entry {
+                tab,
+                place: Place::Loose,
+                workspace: self.active,
+            }),
         }
     }
 
@@ -85,52 +171,51 @@ impl Strip {
             return false;
         };
         self.entries.remove(index);
+        self.recent.retain(|&(_, t)| t != tab);
         self.prune();
         true
     }
 
     /// Moves a tab into `place`, in front of `before` if that tab is in the same
-    /// place, otherwise to the end of it.
+    /// place, otherwise to the end of it. Loose means the active workspace's
+    /// loose list.
     pub fn move_tab(&mut self, tab: u64, place: Place, before: Option<u64>) -> bool {
-        if before == Some(tab) || !self.is_valid(place) {
-            return false;
-        }
-        let Some(from) = self.index(tab) else {
-            return false;
+        let workspace = match place {
+            Place::Folder(id) => match self.folder(id) {
+                Some(folder) => folder.workspace,
+                None => return false,
+            },
+            Place::Loose => self.active,
+            Place::Essentials => match self.entry(tab) {
+                Some(e) => e.workspace,
+                None => return false,
+            },
         };
-        self.entries.remove(from);
-        let at = before
-            .and_then(|b| self.index(b))
-            .filter(|&i| self.entries[i].1 == place)
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .rposition(|(_, p)| *p == place)
-                    .map(|i| i + 1)
-            })
-            .unwrap_or(self.entries.len());
-        self.entries.insert(at, (tab, place));
-        self.prune();
-        true
+        self.move_to(tab, place, workspace, before)
     }
 
     pub fn pin(&mut self, tab: u64) -> bool {
         self.move_tab(tab, Place::Essentials, None)
     }
 
-    /// Takes a tab out of the essentials and puts it at the top of the loose list.
+    /// Takes a tab out of the essentials and puts it at the top of the active
+    /// workspace's loose list.
     pub fn unpin(&mut self, tab: u64) -> bool {
         if self.place(tab) != Some(Place::Essentials) {
             return false;
         }
         let first = self.tabs_in(Place::Loose).first().copied();
-        self.move_tab(tab, Place::Loose, first)
+        self.move_to(tab, Place::Loose, self.active, first)
     }
 
     /// Creates a folder holding `tab`, placed after the folder the tab was in,
-    /// or last.
+    /// or last. A pinned tab brings the folder into the active workspace.
     pub fn new_folder(&mut self, name: &str, tab: u64) -> Option<u64> {
-        let from = self.place(tab)?;
+        let from = self.entry(tab)?;
+        let (from_place, workspace) = match from.place {
+            Place::Essentials => (Place::Essentials, self.active),
+            place => (place, from.workspace),
+        };
         self.next_folder += 1;
         let id = self.next_folder;
         let name = name.trim();
@@ -138,8 +223,9 @@ impl Strip {
             id,
             name: if name.is_empty() { "Folder" } else { name }.to_owned(),
             open: true,
+            workspace,
         };
-        let at = match from {
+        let at = match from_place {
             Place::Folder(f) => self
                 .folders
                 .iter()
@@ -148,7 +234,7 @@ impl Strip {
             _ => self.folders.len(),
         };
         self.folders.insert(at, folder);
-        self.move_tab(tab, Place::Folder(id), None);
+        self.move_to(tab, Place::Folder(id), workspace, None);
         Some(id)
     }
 
@@ -173,28 +259,242 @@ impl Strip {
         }
     }
 
-    /// Removes a folder; its tabs go to the top of the loose list, in order.
+    /// Removes a folder; its tabs go to the top of its workspace's loose list,
+    /// in order.
     pub fn remove_folder(&mut self, id: u64) -> bool {
         let Some(at) = self.folders.iter().position(|f| f.id == id) else {
             return false;
         };
-        self.folders.remove(at);
+        let workspace = self.folders.remove(at).workspace;
         let place = Place::Folder(id);
-        let freed = self.tabs_in(place);
-        self.entries.retain(|(_, p)| *p != place);
+        let freed: Vec<u64> = self
+            .entries
+            .iter()
+            .filter(|e| e.place == place)
+            .map(|e| e.tab)
+            .collect();
+        self.entries.retain(|e| e.place != place);
         let start = self
             .entries
             .iter()
-            .position(|(_, p)| *p == Place::Loose)
+            .position(|e| e.place == Place::Loose && e.workspace == workspace)
             .unwrap_or(self.entries.len());
         for (offset, tab) in freed.into_iter().enumerate() {
-            self.entries.insert(start + offset, (tab, Place::Loose));
+            self.entries.insert(
+                start + offset,
+                Entry {
+                    tab,
+                    place: Place::Loose,
+                    workspace,
+                },
+            );
         }
         true
     }
 
+    pub fn workspaces(&self) -> &[Workspace] {
+        &self.workspaces
+    }
+
+    pub fn workspace(&self, id: u64) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| w.id == id)
+    }
+
+    pub fn active_workspace(&self) -> u64 {
+        self.active
+    }
+
+    /// Adds a workspace at the end without switching to it. An empty name
+    /// becomes "Workspace <n>".
+    pub fn add_workspace(&mut self, name: &str, icon: &str, accent: &str) -> u64 {
+        self.next_workspace += 1;
+        let id = self.next_workspace;
+        let name = name.trim();
+        let name = if name.is_empty() {
+            format!("Workspace {}", self.workspaces.len() + 1)
+        } else {
+            name.to_owned()
+        };
+        self.workspaces.push(Workspace {
+            id,
+            name,
+            icon: icon.to_owned(),
+            accent: accent.to_owned(),
+        });
+        id
+    }
+
+    /// Adds a workspace with the next default name, icon and accent.
+    pub fn new_workspace(&mut self) -> u64 {
+        let n = self.workspaces.len();
+        self.add_workspace("", ICONS[n % ICONS.len()], ACCENTS[n % ACCENTS.len()])
+    }
+
+    pub fn switch_workspace(&mut self, id: u64) -> bool {
+        if id == self.active || self.workspace(id).is_none() {
+            return false;
+        }
+        self.active = id;
+        true
+    }
+
+    pub fn rename_workspace(&mut self, id: u64, name: &str) -> bool {
+        let name = name.trim();
+        match self.workspace_mut(id) {
+            Some(w) if !name.is_empty() && w.name != name => {
+                w.name = name.to_owned();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_workspace_icon(&mut self, id: u64, icon: &str) -> bool {
+        match self.workspace_mut(id) {
+            Some(w) if w.icon != icon => {
+                w.icon = icon.to_owned();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_workspace_accent(&mut self, id: u64, accent: &str) -> bool {
+        match self.workspace_mut(id) {
+            Some(w) if w.accent != accent => {
+                w.accent = accent.to_owned();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Removes a workspace. Its folders and tabs move to the workspace before
+    /// it (or after it, for the first), which also becomes active if the
+    /// removed one was. The last workspace cannot be removed.
+    pub fn remove_workspace(&mut self, id: u64) -> bool {
+        if self.workspaces.len() < 2 {
+            return false;
+        }
+        let Some(at) = self.workspaces.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        self.workspaces.remove(at);
+        let heir = self.workspaces[at.saturating_sub(1)].id;
+        for folder in self.folders.iter_mut().filter(|f| f.workspace == id) {
+            folder.workspace = heir;
+        }
+        // Moved tabs keep their order and land after the heir's own.
+        let (mut moved, kept): (Vec<Entry>, Vec<Entry>) = self
+            .entries
+            .drain(..)
+            .partition(|e| e.workspace == id && e.place != Place::Essentials);
+        self.entries = kept;
+        for entry in self.entries.iter_mut().filter(|e| e.workspace == id) {
+            entry.workspace = heir;
+        }
+        for entry in &mut moved {
+            entry.workspace = heir;
+        }
+        self.entries.extend(moved);
+        self.recent.retain(|&(w, _)| w != id);
+        if self.active == id {
+            self.active = heir;
+        }
+        true
+    }
+
+    /// Moves a tab to the end of another workspace's loose list.
+    pub fn move_to_workspace(&mut self, tab: u64, workspace: u64) -> bool {
+        if self.workspace(workspace).is_none() || self.workspace_of(tab) == Some(workspace) {
+            return false;
+        }
+        self.move_to(tab, Place::Loose, workspace, None)
+    }
+
+    /// Notes that `tab` is the one shown, for when its workspace is shown again.
+    pub fn focus(&mut self, tab: u64) {
+        let Some(entry) = self.entry(tab) else {
+            return;
+        };
+        let workspace = match entry.place {
+            Place::Essentials => self.active,
+            _ => entry.workspace,
+        };
+        self.recent.retain(|&(w, _)| w != workspace);
+        self.recent.push((workspace, tab));
+    }
+
+    /// The tab to show when switching to `workspace`: the one last shown there,
+    /// or its first tab outside the essentials. `None` if it has no tabs.
+    pub fn shown_tab(&self, workspace: u64) -> Option<u64> {
+        let order = self.order_of(workspace);
+        self.recent
+            .iter()
+            .find(|&&(w, _)| w == workspace)
+            .map(|&(_, tab)| tab)
+            .filter(|tab| order.contains(tab))
+            .or_else(|| {
+                order
+                    .into_iter()
+                    .find(|&tab| self.place(tab) != Some(Place::Essentials))
+            })
+    }
+
+    fn tabs_in_workspace(&self, place: Place, workspace: u64) -> Vec<u64> {
+        self.entries
+            .iter()
+            .filter(|e| e.place == place && (place != Place::Loose || e.workspace == workspace))
+            .map(|e| e.tab)
+            .collect()
+    }
+
+    fn order_of(&self, workspace: u64) -> Vec<u64> {
+        let mut order = self.tabs_in_workspace(Place::Essentials, workspace);
+        for folder in self.folders.iter().filter(|f| f.workspace == workspace) {
+            order.extend(self.tabs_in_workspace(Place::Folder(folder.id), workspace));
+        }
+        order.extend(self.tabs_in_workspace(Place::Loose, workspace));
+        order
+    }
+
+    fn move_to(&mut self, tab: u64, place: Place, workspace: u64, before: Option<u64>) -> bool {
+        if before == Some(tab) || !self.is_valid(place) {
+            return false;
+        }
+        let Some(from) = self.index(tab) else {
+            return false;
+        };
+        self.entries.remove(from);
+        let same =
+            |e: &Entry| e.place == place && (place != Place::Loose || e.workspace == workspace);
+        let at = before
+            .and_then(|b| self.index(b))
+            .filter(|&i| same(&self.entries[i]))
+            .or_else(|| self.entries.iter().rposition(same).map(|i| i + 1))
+            .unwrap_or(self.entries.len());
+        self.entries.insert(
+            at,
+            Entry {
+                tab,
+                place,
+                workspace,
+            },
+        );
+        self.prune();
+        true
+    }
+
+    fn entry(&self, tab: u64) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.tab == tab)
+    }
+
+    fn workspace_mut(&mut self, id: u64) -> Option<&mut Workspace> {
+        self.workspaces.iter_mut().find(|w| w.id == id)
+    }
+
     fn index(&self, tab: u64) -> Option<usize> {
-        self.entries.iter().position(|(id, _)| *id == tab)
+        self.entries.iter().position(|e| e.tab == tab)
     }
 
     fn is_valid(&self, place: Place) -> bool {
@@ -207,7 +507,7 @@ impl Strip {
     fn prune(&mut self) {
         let entries = &self.entries;
         self.folders
-            .retain(|f| entries.iter().any(|(_, p)| *p == Place::Folder(f.id)));
+            .retain(|f| entries.iter().any(|e| e.place == Place::Folder(f.id)));
     }
 }
 
@@ -329,5 +629,113 @@ mod tests {
         assert!(!s.rename_folder(f, "   "));
         assert_eq!(s.folder(f).unwrap().name, "Work");
         assert!(!s.set_folder_open(42, true));
+    }
+
+    #[test]
+    fn workspaces_keep_their_own_tabs_and_share_essentials() {
+        let mut s = strip(&[1, 2]);
+        s.pin(1);
+        let home = s.active_workspace();
+        let work = s.new_workspace();
+        assert_eq!(s.workspace(work).unwrap().name, "Workspace 2");
+        assert!(s.switch_workspace(work));
+        assert!(!s.switch_workspace(work));
+        assert_eq!(s.order(), [1]);
+        s.add(3, None);
+        s.add(4, Some(3));
+        assert_eq!(s.order(), [1, 3, 4]);
+        assert!(s.is_visible(1) && s.is_visible(3) && !s.is_visible(2));
+        assert_eq!(s.workspace_of(4), Some(work));
+        assert_eq!(s.workspace_of(1), None);
+        s.switch_workspace(home);
+        assert_eq!(s.order(), [1, 2]);
+    }
+
+    #[test]
+    fn folders_belong_to_a_workspace() {
+        let mut s = strip(&[1, 2]);
+        let f = s.new_folder("F", 1).unwrap();
+        let work = s.new_workspace();
+        s.switch_workspace(work);
+        s.add(3, None);
+        assert!(s.visible_folders().is_empty());
+        assert!(s.move_tab(3, Place::Folder(f), None));
+        assert_eq!(s.workspace_of(3), Some(s.folder(f).unwrap().workspace));
+        assert_eq!(s.order(), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn shown_tab_remembers_the_last_one() {
+        let mut s = strip(&[1, 2, 3]);
+        let home = s.active_workspace();
+        s.focus(2);
+        let work = s.new_workspace();
+        assert_eq!(s.shown_tab(work), None);
+        s.switch_workspace(work);
+        s.add(4, None);
+        assert_eq!(s.shown_tab(work), Some(4));
+        assert_eq!(s.shown_tab(home), Some(2));
+        s.remove(2);
+        assert_eq!(s.shown_tab(home), Some(1));
+    }
+
+    #[test]
+    fn moving_a_tab_to_another_workspace() {
+        let mut s = strip(&[1, 2]);
+        let work = s.new_workspace();
+        assert!(s.move_to_workspace(2, work));
+        assert!(!s.move_to_workspace(2, work));
+        assert!(!s.move_to_workspace(1, 99));
+        assert_eq!(s.order(), [1]);
+        s.switch_workspace(work);
+        assert_eq!(s.order(), [2]);
+    }
+
+    #[test]
+    fn removing_a_workspace_hands_its_tabs_on() {
+        let mut s = strip(&[1, 2]);
+        s.pin(1);
+        let home = s.active_workspace();
+        assert!(!s.remove_workspace(home));
+        let work = s.new_workspace();
+        s.switch_workspace(work);
+        s.add(3, None);
+        s.pin(3);
+        s.add(4, None);
+        let f = s.new_folder("F", 4).unwrap();
+        assert!(s.remove_workspace(work));
+        assert_eq!(s.active_workspace(), home);
+        assert_eq!(s.workspaces().len(), 1);
+        assert_eq!(s.folder(f).unwrap().workspace, home);
+        assert_eq!(s.order(), [1, 3, 4, 2]);
+    }
+
+    #[test]
+    fn workspaces_can_be_edited() {
+        let mut s = Strip::new();
+        let id = s.active_workspace();
+        assert!(s.rename_workspace(id, " Work "));
+        assert!(!s.rename_workspace(id, "Work"));
+        assert!(!s.rename_workspace(id, ""));
+        assert!(s.set_workspace_icon(id, "code"));
+        assert!(s.set_workspace_accent(id, "#0E8A5F"));
+        let w = s.workspace(id).unwrap();
+        assert_eq!(
+            (w.name.as_str(), w.icon.as_str(), w.accent.as_str()),
+            ("Work", "code", "#0E8A5F")
+        );
+        assert!(!s.rename_workspace(99, "X"));
+    }
+
+    #[test]
+    fn unpinning_lands_in_the_active_workspace() {
+        let mut s = strip(&[1, 2]);
+        s.pin(1);
+        let work = s.new_workspace();
+        s.switch_workspace(work);
+        s.add(3, None);
+        assert!(s.unpin(1));
+        assert_eq!(s.order(), [1, 3]);
+        assert_eq!(s.workspace_of(1), Some(work));
     }
 }

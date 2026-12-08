@@ -18,7 +18,10 @@ use servo::{
     OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder,
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
-use sylph_layout::{Frame, Metrics, Platform, Preset, Rect, Toolbars, arrange, panes};
+use sylph_layout::{
+    Edge, Frame, Item, Metrics, PlacedBar, Platform, Preset, Rect, Toolbars, arrange, edge_at,
+    panes, peek,
+};
 use sylph_tabs::{Place, Strip};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -34,6 +37,11 @@ use ui::{Command, ShellState, TabInfo};
 
 const HOME: &str = "https://servo.org";
 const NEW_TAB: &str = "about:blank";
+
+/// How close to an edge, in logical pixels, the pointer must come for a hidden
+/// bar to slide in, and how far past the bar it may wander before it hides.
+const PEEK_REACH: f64 = 6.0;
+const PEEK_MARGIN: f64 = 24.0;
 
 /// Where keyboard input goes: the shell, or the active tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +85,10 @@ struct Browser {
     preset: Cell<Preset>,
     toolbars: RefCell<Toolbars>,
     compact: Cell<bool>,
+    /// In compact mode, the edge whose bars are shown over the page.
+    peek: Cell<Option<Edge>>,
+    /// Whether a text field in the shell has focus, which keeps a peek open.
+    text_focus: Cell<bool>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
@@ -98,6 +110,73 @@ impl Browser {
             size.height,
             &metrics,
         )
+    }
+
+    /// The bars shown over the page in compact mode, if any.
+    fn peek_bars(&self) -> Vec<PlacedBar> {
+        let Some(edge) = self.peek.get().filter(|_| self.compact.get()) else {
+            return Vec::new();
+        };
+        let size = self.window.inner_size();
+        let metrics = Metrics::default().scaled(self.window.scale_factor());
+        peek(
+            &self.toolbars.borrow(),
+            edge,
+            size.width,
+            size.height,
+            &metrics,
+        )
+    }
+
+    fn peek_rects(&self) -> Vec<Rect> {
+        self.peek_bars().into_iter().map(|b| b.rect).collect()
+    }
+
+    fn set_peek(&self, edge: Option<Edge>) {
+        if self.peek.replace(edge) != edge {
+            self.push_state();
+            self.window.request_redraw();
+        }
+    }
+
+    /// In compact mode, slides bars in when the pointer reaches their edge and
+    /// out once it has left them, unless something is being typed into the
+    /// shell or a mouse button is held on it.
+    fn update_peek(&self) {
+        if !self.compact.get() {
+            self.set_peek(None);
+            return;
+        }
+        let p = self.pointer.get();
+        let scale = self.window.scale_factor();
+        if self.peek.get().is_none() {
+            let size = self.window.inner_size();
+            let reach = PEEK_REACH * scale;
+            let edge = edge_at(
+                &self.toolbars.borrow(),
+                p.x,
+                p.y,
+                size.width,
+                size.height,
+                reach,
+            );
+            if edge.is_some() {
+                self.set_peek(edge);
+            }
+            return;
+        }
+        let margin = PEEK_MARGIN * scale;
+        let near = self.peek_rects().iter().any(|r| {
+            p.x >= r.x as f64 - margin
+                && p.x < r.right() as f64 + margin
+                && p.y >= r.y as f64 - margin
+                && p.y < r.bottom() as f64 + margin
+        });
+        let typing = self.text_focus.get() && self.keyboard.get() == Target::Shell;
+        let held = typing || self.grab.get() == Some(Hit::Shell);
+        if !near && !held {
+            self.set_peek(None);
+        }
     }
 
     fn content_size(&self) -> PhysicalSize<u32> {
@@ -276,6 +355,16 @@ impl Browser {
                 blit(&gl, chrome::gl_rect(*rect, size.height));
             }
         }
+        let overlay = self.peek_rects();
+        if !overlay.is_empty() {
+            chrome::overlay(
+                &gl,
+                &*self.shell_context,
+                &*self.window_context,
+                &overlay,
+                size.height,
+            );
+        }
         self.window_context.present();
     }
 
@@ -309,7 +398,8 @@ impl Browser {
                 .collect();
             let folders: Vec<_> = strip.visible_folders().into_iter().cloned().collect();
             let panes = self.panes();
-            let frame = self.frame();
+            let mut frame = self.frame();
+            frame.bars.extend(self.peek_bars());
             let toolbars = self.toolbars.borrow();
             let state = ShellState {
                 url: &url,
@@ -334,6 +424,7 @@ impl Browser {
                 toolbars: &toolbars,
                 split: active.and_then(|t| strip.split_of(t.id)),
                 panes: &panes,
+                peek: self.peek.get().filter(|_| self.compact.get()),
             };
             format!("window.sylph && sylph.update({})", state.to_json())
         };
@@ -369,9 +460,22 @@ impl Browser {
         if target == Target::Page {
             self.run_in_shell("window.sylph && sylph.blur()");
         }
+        self.update_peek();
     }
 
     fn focus_address(&self) {
+        if self.compact.get() {
+            let edge = self
+                .toolbars
+                .borrow()
+                .bars
+                .iter()
+                .find(|b| b.has(Item::Address))
+                .map(|b| b.edge);
+            if edge.is_some() {
+                self.set_peek(edge);
+            }
+        }
         self.focus(Target::Shell);
         self.run_in_shell("window.sylph && sylph.focusAddress()");
     }
@@ -379,6 +483,15 @@ impl Browser {
     /// Which webview is under the pointer, and the pointer in its coordinates.
     fn hit(&self) -> (Hit, DevicePoint) {
         let p = self.pointer.get();
+        let over_bar = self.peek_rects().iter().any(|r| {
+            p.x >= r.x as f64
+                && p.x < r.right() as f64
+                && p.y >= r.y as f64
+                && p.y < r.bottom() as f64
+        });
+        if over_bar {
+            return (Hit::Shell, DevicePoint::new(p.x as f32, p.y as f32));
+        }
         for (id, rect) in self.panes() {
             let (x, y) = (p.x - rect.x as f64, p.y - rect.y as f64);
             let inside = x >= 0.0 && y >= 0.0 && x < rect.width as f64 && y < rect.height as f64;
@@ -649,6 +762,7 @@ impl Browser {
             }
             Command::ToggleCompact => {
                 self.compact.set(!self.compact.get());
+                self.peek.set(None);
                 self.relayout();
             }
             Command::NextPreset => self.apply_preset(self.preset.get().next()),
@@ -706,6 +820,10 @@ impl Browser {
                 if changed {
                     self.relayout();
                 }
+            }
+            Command::TextFocus(on) => {
+                self.text_focus.set(on);
+                self.update_peek();
             }
             Command::ResizeSplit(id, sizes) => {
                 let changed = self.strip.borrow_mut().resize_split(id, &sizes);
@@ -996,6 +1114,8 @@ impl App {
             preset: Cell::new(Preset::default()),
             toolbars: RefCell::new(Preset::default().toolbars(Platform::current())),
             compact: Cell::new(false),
+            peek: Cell::new(None),
+            text_focus: Cell::new(false),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),
@@ -1078,6 +1198,7 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 browser.pointer.set(position);
+                browser.update_peek();
                 let (target, point) = browser.pointer_target();
                 browser.hovered.set(target);
                 browser.send_to(
@@ -1106,6 +1227,7 @@ impl ApplicationHandler<Wake> for App {
                     }
                     ElementState::Released => {
                         browser.grab.set(None);
+                        browser.update_peek();
                         MouseButtonAction::Up
                     }
                 };

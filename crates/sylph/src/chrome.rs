@@ -1,4 +1,5 @@
 use glow::HasContext;
+use servo::RenderingContext;
 use sylph_layout::Rect;
 
 pub const BACKGROUND: u32 = 0xEEF2F8;
@@ -23,6 +24,45 @@ pub fn gl_rect(rect: Rect, window_height: u32) -> euclid::default::Rect<i32> {
         rect.width as i32,
         rect.height as i32,
     )
+}
+
+/// Copies `rects` of the shell's frame over what is already in the window, for
+/// bars that slide in over the page. The shell is as large as the window, so a
+/// rect is the same in both.
+pub fn overlay(
+    gl: &glow::Context,
+    shell: &dyn RenderingContext,
+    window: &dyn RenderingContext,
+    rects: &[Rect],
+    window_height: u32,
+) {
+    // Binding a context's framebuffer is the only way to learn which one it is.
+    shell.prepare_for_rendering();
+    let source = unsafe { gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING) };
+    window.prepare_for_rendering();
+    let target = unsafe { gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING) };
+    unsafe {
+        gl.disable(glow::SCISSOR_TEST);
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, source);
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, target);
+        for rect in rects {
+            let r = gl_rect(*rect, window_height);
+            let (x0, y0, x1, y1) = (r.min_x(), r.min_y(), r.max_x(), r.max_y());
+            gl.blit_framebuffer(
+                x0,
+                y0,
+                x1,
+                y1,
+                x0,
+                y0,
+                x1,
+                y1,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+        }
+        gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+    }
 }
 
 #[cfg(test)]

@@ -88,6 +88,8 @@ pub enum Command {
     },
     Unsplit(u64),
     ResizeSplit(u64, Vec<f32>),
+    /// A text field in the shell gained or lost focus.
+    TextFocus(bool),
 }
 
 /// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
@@ -182,6 +184,7 @@ impl Command {
                 with: id("with")?,
             },
             "/unsplit" => Command::Unsplit(id("id")?),
+            "/text-focus" => Command::TextFocus(query("on")? == "1"),
             "/resize-split" => Command::ResizeSplit(id("id")?, parse_sizes(&query("sizes")?)?),
             _ => return None,
         })
@@ -321,6 +324,8 @@ pub struct ShellState<'a> {
     pub split: Option<&'a Split>,
     /// The tabs on screen and where, left to right.
     pub panes: &'a [(u64, Rect)],
+    /// In compact mode, the edge whose bars are shown over the page.
+    pub peek: Option<Edge>,
 }
 
 impl ShellState<'_> {
@@ -406,8 +411,10 @@ impl ShellState<'_> {
         }
         let _ = write!(
             out,
-            "],\"content\":{{{}}},\"split\":",
-            self.rect(self.frame.content)
+            "],\"content\":{{{}}},\"peek\":{},\"split\":",
+            self.rect(self.frame.content),
+            self.peek
+                .map_or_else(|| "null".to_owned(), |e| quote(edge_name(e)))
         );
         match self.split {
             Some(split) => {
@@ -566,6 +573,10 @@ mod tests {
         );
         assert_eq!(cmd("sylph://cmd/unsplit?id=4"), Some(Command::Unsplit(4)));
         assert_eq!(
+            cmd("sylph://cmd/text-focus?on=1"),
+            Some(Command::TextFocus(true))
+        );
+        assert_eq!(
             cmd("sylph://cmd/resize-split?id=2&sizes=0.25,0.75"),
             Some(Command::ResizeSplit(2, vec![0.25, 0.75]))
         );
@@ -657,8 +668,10 @@ mod tests {
                 (3, Rect::new(0, 80, 400, 200)),
                 (4, Rect::new(416, 80, 1200, 200)),
             ],
+            peek: Some(Edge::Left),
         }
         .to_json();
+        assert!(json.contains("\"peek\":\"left\",\"split\":"));
         assert!(json.contains("\"crashed\":false,\"place\":\"folder-2\",\"split\":1}],\"folders\":[{\"id\":\"folder-2\",\"name\":\"Rust \\\"docs\\\"\",\"open\":false}]"));
         assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));
         assert!(json.contains("\"items\":[\"tabs\",\"window-controls\"]"));

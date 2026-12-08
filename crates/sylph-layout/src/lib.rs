@@ -298,11 +298,57 @@ pub struct Frame {
 
 /// Lays out a `width` x `height` window. Side bars take the full height,
 /// top and bottom bars span the space between them and stack in order.
-/// Compact mode keeps only bars with the address field, so the page gets
-/// as much room as possible.
+/// Compact mode hides every bar and gives the page the whole window; see
+/// [`peek`] for bringing a bar back over it.
 pub fn arrange(
     toolbars: &Toolbars,
     compact: bool,
+    width: u32,
+    height: u32,
+    metrics: &Metrics,
+) -> Frame {
+    arrange_bars(toolbars, |_| !compact, width, height, metrics)
+}
+
+/// The bars on `edge`, laid out alone over the whole window. In compact mode
+/// they slide in over the page while the pointer is at that edge.
+pub fn peek(
+    toolbars: &Toolbars,
+    edge: Edge,
+    width: u32,
+    height: u32,
+    metrics: &Metrics,
+) -> Vec<PlacedBar> {
+    arrange_bars(toolbars, |b| b.edge == edge, width, height, metrics).bars
+}
+
+/// The edge a pointer at (`x`, `y`) touches, within `reach` pixels, if any
+/// bar lives on it. Side edges win in the corners.
+pub fn edge_at(
+    toolbars: &Toolbars,
+    x: f64,
+    y: f64,
+    width: u32,
+    height: u32,
+    reach: f64,
+) -> Option<Edge> {
+    let has = |e: Edge| toolbars.bars.iter().any(|b| b.edge == e);
+    let (w, h) = (width as f64, height as f64);
+    let inside = x >= 0.0 && y >= 0.0 && x < w && y < h;
+    [
+        (Edge::Left, x < reach),
+        (Edge::Right, x >= w - reach),
+        (Edge::Top, y < reach),
+        (Edge::Bottom, y >= h - reach),
+    ]
+    .into_iter()
+    .find(|&(e, near)| inside && near && has(e))
+    .map(|(e, _)| e)
+}
+
+fn arrange_bars(
+    toolbars: &Toolbars,
+    keep: impl Fn(&Bar) -> bool,
     width: u32,
     height: u32,
     metrics: &Metrics,
@@ -311,11 +357,7 @@ pub fn arrange(
     let (mut left, mut right, mut top, mut bottom) = (0u32, width, 0u32, height);
     let mut placed = Vec::new();
 
-    let visible = toolbars
-        .bars
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| !compact || b.has(Item::Address));
+    let visible = toolbars.bars.iter().enumerate().filter(|(_, b)| keep(b));
 
     let (side, flat): (Vec<_>, Vec<_>) = visible.partition(|(_, b)| b.edge.is_vertical());
     for (index, bar) in side.into_iter().chain(flat) {
@@ -515,12 +557,37 @@ mod tests {
     }
 
     #[test]
-    fn compact_keeps_only_the_address_bar() {
+    fn compact_gives_the_page_the_whole_window() {
         let t = Preset::Breeze.toolbars(Platform::Windows);
         let f = arrange(&t, true, 1280, 800, &Metrics::default());
-        assert_eq!(f.bars.len(), 1);
-        assert_eq!(f.bars[0].edge, Edge::Top);
-        assert_eq!(f.content.x, 8);
+        assert!(f.bars.is_empty());
+        assert_eq!(f.content, Rect::new(0, 0, 1280, 800));
+    }
+
+    #[test]
+    fn peeking_lays_out_one_edge_alone() {
+        let t = Preset::Breeze.toolbars(Platform::Windows);
+        let left = peek(&t, Edge::Left, 1280, 800, &Metrics::default());
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].index, 0);
+        assert_eq!(left[0].rect, Rect::new(0, 0, 248, 800));
+        let top = peek(&t, Edge::Top, 1280, 800, &Metrics::default());
+        assert_eq!(top[0].index, 1);
+        assert_eq!(top[0].rect, Rect::new(0, 0, 1280, 44));
+        assert!(peek(&t, Edge::Bottom, 1280, 800, &Metrics::default()).is_empty());
+    }
+
+    #[test]
+    fn edges_with_bars_can_be_touched() {
+        let t = Preset::Breeze.toolbars(Platform::Windows);
+        let at = |x, y| edge_at(&t, x, y, 1280, 800, 4.0);
+        assert_eq!(at(2.0, 400.0), Some(Edge::Left));
+        assert_eq!(at(600.0, 1.0), Some(Edge::Top));
+        assert_eq!(at(1.0, 1.0), Some(Edge::Left));
+        assert_eq!(at(1279.0, 400.0), None);
+        assert_eq!(at(600.0, 799.0), None);
+        assert_eq!(at(600.0, 400.0), None);
+        assert_eq!(at(-3.0, 400.0), None);
     }
 
     #[test]

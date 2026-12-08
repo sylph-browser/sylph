@@ -10,7 +10,7 @@ use servo::protocol_handler::{
     ResourceFetchTiming, Response, ResponseBody,
 };
 use sylph_layout::{Edge, Frame, Item, Rect, Toolbars};
-use sylph_tabs::{Folder, Place, Workspace};
+use sylph_tabs::{Folder, MAX_PANES, Place, Split, Workspace};
 use url::Url;
 
 pub const SHELL_URL: &str = "sylph://ui/shell.html";
@@ -41,9 +41,14 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../ui/workspaces.js"),
     ),
+    (
+        "/split.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/split.js"),
+    ),
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Ready,
     Navigate(String),
@@ -77,6 +82,12 @@ pub enum Command {
         tab: u64,
         workspace: u64,
     },
+    Split {
+        tab: u64,
+        with: u64,
+    },
+    Unsplit(u64),
+    ResizeSplit(u64, Vec<f32>),
 }
 
 /// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
@@ -98,6 +109,15 @@ fn is_icon_name(text: &str) -> bool {
 
 fn is_hex_colour(text: &str) -> bool {
     text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Comma-separated pane sizes, as the shell writes them while dragging a divider.
+fn parse_sizes(text: &str) -> Option<Vec<f32>> {
+    let sizes: Vec<f32> = text
+        .split(',')
+        .map(|s| s.trim().parse().ok())
+        .collect::<Option<_>>()?;
+    (2..=MAX_PANES).contains(&sizes.len()).then_some(sizes)
 }
 
 fn place_json(place: Place) -> String {
@@ -157,6 +177,12 @@ impl Command {
                 tab: id("id")?,
                 workspace: id("workspace")?,
             },
+            "/split" => Command::Split {
+                tab: id("id")?,
+                with: id("with")?,
+            },
+            "/unsplit" => Command::Unsplit(id("id")?),
+            "/resize-split" => Command::ResizeSplit(id("id")?, parse_sizes(&query("sizes")?)?),
             _ => return None,
         })
     }
@@ -268,6 +294,8 @@ pub struct TabInfo {
     pub loading: bool,
     pub crashed: bool,
     pub place: Place,
+    /// The split the tab is shown in, if any.
+    pub split: Option<u64>,
 }
 
 pub struct ShellState<'a> {
@@ -289,6 +317,10 @@ pub struct ShellState<'a> {
     pub scale: f64,
     pub frame: &'a Frame,
     pub toolbars: &'a Toolbars,
+    /// The active tab's split, if it is in one.
+    pub split: Option<&'a Split>,
+    /// The tabs on screen and where, left to right.
+    pub panes: &'a [(u64, Rect)],
 }
 
 impl ShellState<'_> {
@@ -314,7 +346,7 @@ impl ShellState<'_> {
             }
             let _ = write!(
                 out,
-                "{{\"id\":{},\"title\":{},\"url\":{},\"favicon\":{},\"loading\":{},\"crashed\":{},\"place\":{}}}",
+                "{{\"id\":{},\"title\":{},\"url\":{},\"favicon\":{},\"loading\":{},\"crashed\":{},\"place\":{},\"split\":{}}}",
                 tab.id,
                 quote(&tab.title),
                 quote(&tab.url),
@@ -323,7 +355,9 @@ impl ShellState<'_> {
                     .map_or_else(|| "null".to_owned(), quote),
                 tab.loading,
                 tab.crashed,
-                place_json(tab.place)
+                place_json(tab.place),
+                tab.split
+                    .map_or_else(|| "null".to_owned(), |id| id.to_string())
             );
         }
         out.push_str("],\"folders\":[");
@@ -370,7 +404,31 @@ impl ShellState<'_> {
                 items.join(",")
             );
         }
-        let _ = write!(out, "],\"content\":{{{}}}}}", self.rect(self.frame.content));
+        let _ = write!(
+            out,
+            "],\"content\":{{{}}},\"split\":",
+            self.rect(self.frame.content)
+        );
+        match self.split {
+            Some(split) => {
+                let sizes: Vec<String> = split.sizes.iter().map(|s| format!("{s:.4}")).collect();
+                let _ = write!(
+                    out,
+                    "{{\"id\":{},\"sizes\":[{}]}}",
+                    split.id,
+                    sizes.join(",")
+                );
+            }
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"panes\":[");
+        for (i, (tab, rect)) in self.panes.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"id\":{},{}}}", tab, self.rect(*rect));
+        }
+        out.push_str("]}");
         out
     }
 
@@ -502,6 +560,18 @@ mod tests {
                 workspace: 2
             })
         );
+        assert_eq!(
+            cmd("sylph://cmd/split?id=1&with=4"),
+            Some(Command::Split { tab: 1, with: 4 })
+        );
+        assert_eq!(cmd("sylph://cmd/unsplit?id=4"), Some(Command::Unsplit(4)));
+        assert_eq!(
+            cmd("sylph://cmd/resize-split?id=2&sizes=0.25,0.75"),
+            Some(Command::ResizeSplit(2, vec![0.25, 0.75]))
+        );
+        assert_eq!(cmd("sylph://cmd/resize-split?id=2&sizes=1"), None);
+        assert_eq!(cmd("sylph://cmd/resize-split?id=2&sizes=1,x"), None);
+        assert_eq!(cmd("sylph://cmd/resize-split?id=2&sizes=1,1,1,1,1"), None);
         assert_eq!(cmd("sylph://cmd/nope"), None);
         assert_eq!(cmd("sylph://ui/back"), None);
         assert_eq!(cmd("https://cmd/back"), None);
@@ -558,6 +628,7 @@ mod tests {
                 loading: true,
                 crashed: false,
                 place: Place::Folder(2),
+                split: Some(1),
             }],
             folders: &[Folder {
                 id: 2,
@@ -577,9 +648,18 @@ mod tests {
             scale: 2.0,
             frame: &frame,
             toolbars: &toolbars,
+            split: Some(&Split {
+                id: 1,
+                tabs: vec![3, 4],
+                sizes: vec![0.25, 0.75],
+            }),
+            panes: &[
+                (3, Rect::new(0, 80, 400, 200)),
+                (4, Rect::new(416, 80, 1200, 200)),
+            ],
         }
         .to_json();
-        assert!(json.contains("\"crashed\":false,\"place\":\"folder-2\"}],\"folders\":[{\"id\":\"folder-2\",\"name\":\"Rust \\\"docs\\\"\",\"open\":false}]"));
+        assert!(json.contains("\"crashed\":false,\"place\":\"folder-2\",\"split\":1}],\"folders\":[{\"id\":\"folder-2\",\"name\":\"Rust \\\"docs\\\"\",\"open\":false}]"));
         assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));
         assert!(json.contains("\"items\":[\"tabs\",\"window-controls\"]"));
         assert!(json.contains(
@@ -589,6 +669,8 @@ mod tests {
         assert!(json.contains(
             "\"workspace\":1,\"workspaces\":[{\"id\":1,\"name\":\"Home\",\"icon\":\"home\",\"accent\":\"#5A5BE0\"}],\"bars\""
         ));
-        assert!(json.ends_with("}}"));
+        assert!(json.ends_with(
+            "\"split\":{\"id\":1,\"sizes\":[0.2500,0.7500]},\"panes\":[{\"id\":3,\"x\":0,\"y\":40,\"w\":200,\"h\":100},{\"id\":4,\"x\":208,\"y\":40,\"w\":600,\"h\":100}]}"
+        ));
     }
 }

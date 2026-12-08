@@ -18,7 +18,7 @@ use servo::{
     OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder,
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
-use sylph_layout::{Frame, Metrics, Platform, Preset, Rect, Toolbars, arrange};
+use sylph_layout::{Frame, Metrics, Platform, Preset, Rect, Toolbars, arrange, panes};
 use sylph_tabs::{Place, Strip};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -35,10 +35,18 @@ use ui::{Command, ShellState, TabInfo};
 const HOME: &str = "https://servo.org";
 const NEW_TAB: &str = "about:blank";
 
+/// Where keyboard input goes: the shell, or the active tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Shell,
     Page,
+}
+
+/// Where pointer input goes: the shell, or one of the tabs on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Shell,
+    Pane(u64),
 }
 
 /// One tab: its own webview, drawn into its own offscreen context.
@@ -72,7 +80,11 @@ struct Browser {
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
-    hovered: Cell<Target>,
+    hovered: Cell<Hit>,
+    /// The webview a mouse button went down on; it gets the pointer until release.
+    grab: Cell<Option<Hit>>,
+    /// The tabs currently shown, left to right.
+    shown: RefCell<Vec<u64>>,
 }
 
 impl Browser {
@@ -133,13 +145,71 @@ impl Browser {
         self.tab_index(webview) == Some(self.active.get())
     }
 
-    fn target_of(&self, webview: &WebView) -> Option<Target> {
-        if self.is_active(webview) {
-            Some(Target::Page)
-        } else if self.is_shell(webview) {
-            Some(Target::Shell)
-        } else {
-            None
+    fn hit_of(&self, webview: &WebView) -> Option<Hit> {
+        if self.is_shell(webview) {
+            return Some(Hit::Shell);
+        }
+        let id = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|t| t.webview.id() == webview.id())?
+            .id;
+        self.shown.borrow().contains(&id).then_some(Hit::Pane(id))
+    }
+
+    fn webview_of(&self, hit: Hit) -> Option<WebView> {
+        match hit {
+            Hit::Shell => self.shell(),
+            Hit::Pane(id) => self
+                .tabs
+                .borrow()
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.webview.clone()),
+        }
+    }
+
+    /// The tabs that belong on screen and where: the active tab's split, or the
+    /// active tab alone.
+    fn panes(&self) -> Vec<(u64, Rect)> {
+        let Some(active) = self.active_id() else {
+            return Vec::new();
+        };
+        let content = self.frame().content;
+        match self.strip.borrow().split_of(active) {
+            Some(split) => {
+                let gap = Metrics::default().scaled(self.window.scale_factor()).gap;
+                split
+                    .tabs
+                    .iter()
+                    .copied()
+                    .zip(panes(content, &split.sizes, gap.round() as u32))
+                    .collect()
+            }
+            None => vec![(active, content)],
+        }
+    }
+
+    /// Shows the tabs that belong on screen at their size and hides the others.
+    fn show_panes(&self) {
+        let panes = self.panes();
+        let ids: Vec<u64> = panes.iter().map(|&(id, _)| id).collect();
+        let old = self.shown.replace(ids.clone());
+        let active = self.active_id();
+        let page_focused = self.keyboard.get() == Target::Page;
+        for id in old.into_iter().filter(|id| !ids.contains(id)) {
+            if let Some(webview) = self.webview_of(Hit::Pane(id)) {
+                webview.set_focused(false);
+                webview.hide();
+            }
+        }
+        for (id, rect) in panes {
+            if let Some(webview) = self.webview_of(Hit::Pane(id)) {
+                webview.show();
+                webview.resize(PhysicalSize::new(rect.width.max(1), rect.height.max(1)));
+                webview.set_focused(page_focused && Some(id) == active);
+            }
         }
     }
 
@@ -167,16 +237,7 @@ impl Browser {
         if let Some(shell) = self.shell() {
             shell.resize(size);
         }
-        let content = self.content_size();
-        let webviews: Vec<WebView> = self
-            .tabs
-            .borrow()
-            .iter()
-            .map(|t| t.webview.clone())
-            .collect();
-        for webview in webviews {
-            webview.resize(content);
-        }
+        self.show_panes();
         self.push_state();
         self.window.request_redraw();
     }
@@ -186,19 +247,21 @@ impl Browser {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let content = self.frame().content;
         if let Some(shell) = self.shell() {
             shell.paint();
         }
-        let page = if self.page_crashed() {
-            None
-        } else {
-            self.tabs
-                .borrow()
-                .get(self.active.get())
-                .map(|t| (t.webview.clone(), t.context.clone()))
+        // A crashed tab is not drawn, so the shell's crash panel under it shows through.
+        let pages: Vec<_> = {
+            let tabs = self.tabs.borrow();
+            self.panes()
+                .into_iter()
+                .filter_map(|(id, rect)| {
+                    let tab = tabs.iter().find(|t| t.id == id && t.crashed.is_none())?;
+                    Some((tab.webview.clone(), tab.context.clone(), rect))
+                })
+                .collect()
         };
-        if let Some((webview, _)) = &page {
+        for (webview, _, _) in &pages {
             webview.paint();
         }
         self.window_context.prepare_for_rendering();
@@ -208,11 +271,10 @@ impl Browser {
         if let Some(blit) = self.shell_context.render_to_parent_callback() {
             blit(&gl, chrome::gl_rect(whole, size.height));
         }
-        // A crashed tab is not drawn, so the shell's crash panel under it shows through.
-        if let Some((_, context)) = &page
-            && let Some(blit) = context.render_to_parent_callback()
-        {
-            blit(&gl, chrome::gl_rect(content, size.height));
+        for (_, context, rect) in &pages {
+            if let Some(blit) = context.render_to_parent_callback() {
+                blit(&gl, chrome::gl_rect(*rect, size.height));
+            }
         }
         self.window_context.present();
     }
@@ -242,9 +304,11 @@ impl Browser {
                     loading: t.loading,
                     crashed: t.crashed.is_some(),
                     place: strip.place(t.id).unwrap_or(Place::Loose),
+                    split: strip.split_of(t.id).map(|s| s.id),
                 })
                 .collect();
             let folders: Vec<_> = strip.visible_folders().into_iter().cloned().collect();
+            let panes = self.panes();
             let frame = self.frame();
             let toolbars = self.toolbars.borrow();
             let state = ShellState {
@@ -268,6 +332,8 @@ impl Browser {
                 scale: self.window.scale_factor(),
                 frame: &frame,
                 toolbars: &toolbars,
+                split: active.and_then(|t| strip.split_of(t.id)),
+                panes: &panes,
             };
             format!("window.sylph && sylph.update({})", state.to_json())
         };
@@ -311,20 +377,48 @@ impl Browser {
     }
 
     /// Which webview is under the pointer, and the pointer in its coordinates.
-    fn hit(&self) -> (Target, DevicePoint) {
+    fn hit(&self) -> (Hit, DevicePoint) {
         let p = self.pointer.get();
-        let c = self.frame().content;
-        let (x, y) = (p.x - c.x as f64, p.y - c.y as f64);
-        let inside = x >= 0.0 && y >= 0.0 && x < c.width as f64 && y < c.height as f64;
-        if inside && !self.page_crashed() {
-            (Target::Page, DevicePoint::new(x as f32, y as f32))
-        } else {
-            (Target::Shell, DevicePoint::new(p.x as f32, p.y as f32))
+        for (id, rect) in self.panes() {
+            let (x, y) = (p.x - rect.x as f64, p.y - rect.y as f64);
+            let inside = x >= 0.0 && y >= 0.0 && x < rect.width as f64 && y < rect.height as f64;
+            let crashed = self
+                .tabs
+                .borrow()
+                .iter()
+                .any(|t| t.id == id && t.crashed.is_some());
+            if inside && !crashed {
+                return (Hit::Pane(id), DevicePoint::new(x as f32, y as f32));
+            }
+        }
+        (Hit::Shell, DevicePoint::new(p.x as f32, p.y as f32))
+    }
+
+    /// Where pointer input goes: the webview holding the grab, even when the
+    /// pointer has left it, otherwise the one under the pointer.
+    fn pointer_target(&self) -> (Hit, DevicePoint) {
+        let p = self.pointer.get();
+        match self.grab.get() {
+            Some(Hit::Shell) => (Hit::Shell, DevicePoint::new(p.x as f32, p.y as f32)),
+            Some(Hit::Pane(id)) => match self.panes().into_iter().find(|&(t, _)| t == id) {
+                Some((_, r)) => (
+                    Hit::Pane(id),
+                    DevicePoint::new((p.x - r.x as f64) as f32, (p.y - r.y as f64) as f32),
+                ),
+                None => self.hit(),
+            },
+            None => self.hit(),
         }
     }
 
     fn send(&self, target: Target, event: InputEvent) {
         if let Some(webview) = self.webview(target) {
+            webview.notify_input_event(event);
+        }
+    }
+
+    fn send_to(&self, hit: Hit, event: InputEvent) {
+        if let Some(webview) = self.webview_of(hit) {
             webview.notify_input_event(event);
         }
     }
@@ -396,7 +490,7 @@ impl Browser {
     }
 
     fn select(&self, index: usize) {
-        let (old, new) = {
+        {
             let tabs = self.tabs.borrow();
             let Some(new) = tabs.get(index) else { return };
             let mut strip = self.strip.borrow_mut();
@@ -408,20 +502,9 @@ impl Browser {
                 strip.switch_workspace(workspace);
             }
             strip.focus(new.id);
-            let old = tabs
-                .get(self.active.get())
-                .filter(|_| self.active.get() != index)
-                .map(|t| t.webview.clone());
-            (old, new.webview.clone())
-        };
-        if let Some(old) = old {
-            old.set_focused(false);
-            old.hide();
         }
         self.active.set(index);
-        new.show();
-        new.resize(self.content_size());
-        new.set_focused(self.keyboard.get() == Target::Page);
+        self.show_panes();
         self.update_window_title();
         self.push_state();
         self.window.request_redraw();
@@ -458,7 +541,9 @@ impl Browser {
         let active = self.active.get();
         if index < active {
             self.active.set(active - 1);
+            self.show_panes();
             self.push_state();
+            self.window.request_redraw();
         } else if index == active {
             // The closed tab is gone, so there is nothing to hide in select().
             self.active.set(usize::MAX);
@@ -468,7 +553,9 @@ impl Browser {
                 None => self.new_tab(),
             }
         } else {
+            self.show_panes();
             self.push_state();
+            self.window.request_redraw();
         }
     }
 
@@ -608,6 +695,24 @@ impl Browser {
                     self.show_workspace();
                 }
             }
+            Command::Split { tab, with } => {
+                let split = self.strip.borrow_mut().split(tab, with);
+                if split.is_some() {
+                    self.select_id(with);
+                }
+            }
+            Command::Unsplit(tab) => {
+                let changed = self.strip.borrow_mut().unsplit(tab);
+                if changed {
+                    self.relayout();
+                }
+            }
+            Command::ResizeSplit(id, sizes) => {
+                let changed = self.strip.borrow_mut().resize_split(id, &sizes);
+                if changed {
+                    self.relayout();
+                }
+            }
         }
     }
 
@@ -714,7 +819,7 @@ fn digit(key: KeyCode) -> Option<usize> {
 
 impl WebViewDelegate for Browser {
     fn notify_new_frame_ready(&self, webview: WebView) {
-        if self.target_of(&webview).is_some() {
+        if self.hit_of(&webview).is_some() {
             self.window.request_redraw();
         }
     }
@@ -811,7 +916,7 @@ impl WebViewDelegate for Browser {
     }
 
     fn notify_cursor_changed(&self, webview: WebView, cursor: servo::Cursor) {
-        if self.target_of(&webview) != Some(self.hovered.get()) {
+        if self.hit_of(&webview) != Some(self.hovered.get()) {
             return;
         }
         match engine::cursor_icon(cursor) {
@@ -894,7 +999,9 @@ impl App {
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),
-            hovered: Cell::new(Target::Page),
+            hovered: Cell::new(Hit::Shell),
+            grab: Cell::new(None),
+            shown: RefCell::new(Vec::new()),
         });
 
         let shell_url = Url::parse(ui::SHELL_URL).map_err(|e| format!("shell url: {e}"))?;
@@ -971,21 +1078,36 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 browser.pointer.set(position);
-                let (target, point) = browser.hit();
+                let (target, point) = browser.pointer_target();
                 browser.hovered.set(target);
-                browser.send(
+                browser.send_to(
                     target,
                     InputEvent::MouseMove(MouseMoveEvent::new(point.into())),
                 );
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let (target, point) = browser.hit();
+                let (target, point) = browser.pointer_target();
                 let action = match state {
                     ElementState::Pressed => {
-                        browser.focus(target);
+                        if browser.grab.get().is_none() {
+                            browser.grab.set(Some(target));
+                        }
+                        match target {
+                            Hit::Shell => browser.focus(Target::Shell),
+                            Hit::Pane(id) => {
+                                // Clicking another pane of the split makes it the active tab.
+                                if browser.active_id() != Some(id) {
+                                    browser.select_id(id);
+                                }
+                                browser.focus(Target::Page);
+                            }
+                        }
                         MouseButtonAction::Down
                     }
-                    ElementState::Released => MouseButtonAction::Up,
+                    ElementState::Released => {
+                        browser.grab.set(None);
+                        MouseButtonAction::Up
+                    }
                 };
                 let button = match button {
                     winit::event::MouseButton::Left => MouseButton::Primary,
@@ -995,7 +1117,7 @@ impl ApplicationHandler<Wake> for App {
                     winit::event::MouseButton::Forward => MouseButton::Forward,
                     winit::event::MouseButton::Other(n) => MouseButton::Other(n),
                 };
-                browser.send(
+                browser.send_to(
                     target,
                     InputEvent::MouseButton(MouseButtonEvent::new(action, button, point.into())),
                 );
@@ -1009,7 +1131,7 @@ impl ApplicationHandler<Wake> for App {
                     MouseScrollDelta::PixelDelta(d) => (d.x, d.y, WheelMode::DeltaPixel),
                 };
                 let delta = WheelDelta { x, y, z: 0.0, mode };
-                browser.send(
+                browser.send_to(
                     target,
                     InputEvent::Wheel(WheelEvent::new(delta, point.into())),
                 );

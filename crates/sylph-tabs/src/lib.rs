@@ -44,6 +44,21 @@ pub const ACCENTS: &[&str] = &[
     "#5A5BE0", "#0E8A5F", "#D9480F", "#C2255C", "#1971C2", "#0C8599",
 ];
 
+/// Tabs shown side by side, left to right. Selecting any of them shows all.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Split {
+    pub id: u64,
+    pub tabs: Vec<u64>,
+    /// Each pane's share of the width, in `tabs` order; they add up to one.
+    pub sizes: Vec<f32>,
+}
+
+/// The most panes one split holds.
+pub const MAX_PANES: usize = 4;
+
+/// The narrowest share of the width a pane can be resized to.
+pub const MIN_PANE: f32 = 0.1;
+
 #[derive(Clone, Debug)]
 struct Entry {
     tab: u64,
@@ -61,11 +76,13 @@ pub struct Strip {
     entries: Vec<Entry>,
     folders: Vec<Folder>,
     workspaces: Vec<Workspace>,
+    splits: Vec<Split>,
     active: u64,
     /// The tab last shown in each workspace.
     recent: Vec<(u64, u64)>,
     next_folder: u64,
     next_workspace: u64,
+    next_split: u64,
 }
 
 impl Default for Strip {
@@ -80,10 +97,12 @@ impl Strip {
             entries: Vec::new(),
             folders: Vec::new(),
             workspaces: Vec::new(),
+            splits: Vec::new(),
             active: 0,
             recent: Vec::new(),
             next_folder: 0,
             next_workspace: 0,
+            next_split: 0,
         };
         strip.active = strip.add_workspace("Home", ICONS[0], ACCENTS[0]);
         strip
@@ -172,6 +191,7 @@ impl Strip {
         };
         self.entries.remove(index);
         self.recent.retain(|&(_, t)| t != tab);
+        self.unsplit(tab);
         self.prune();
         true
     }
@@ -409,7 +429,90 @@ impl Strip {
         if self.workspace(workspace).is_none() || self.workspace_of(tab) == Some(workspace) {
             return false;
         }
+        self.unsplit(tab);
         self.move_to(tab, Place::Loose, workspace, None)
+    }
+
+    pub fn splits(&self) -> &[Split] {
+        &self.splits
+    }
+
+    /// The split showing `tab`, if any.
+    pub fn split_of(&self, tab: u64) -> Option<&Split> {
+        self.splits.iter().find(|s| s.tabs.contains(&tab))
+    }
+
+    /// Shows `with` next to `tab`: in `tab`'s split, right after it, or in a new
+    /// split of the two. `with` leaves any split it was in and moves next to
+    /// `tab` in the sidebar. The panes share the width evenly afterwards.
+    /// Returns the split's id.
+    pub fn split(&mut self, tab: u64, with: u64) -> Option<u64> {
+        if tab == with || self.entry(tab).is_none() || self.entry(with).is_none() {
+            return None;
+        }
+        if self
+            .split_of(tab)
+            .is_some_and(|s| s.tabs.len() >= MAX_PANES)
+        {
+            return None;
+        }
+        self.unsplit(with);
+        let id = match self.splits.iter_mut().find(|s| s.tabs.contains(&tab)) {
+            Some(split) => {
+                let at = split
+                    .tabs
+                    .iter()
+                    .position(|&t| t == tab)
+                    .map_or(0, |i| i + 1);
+                split.tabs.insert(at, with);
+                split.sizes = even(split.tabs.len());
+                split.id
+            }
+            None => {
+                self.next_split += 1;
+                self.splits.push(Split {
+                    id: self.next_split,
+                    tabs: vec![tab, with],
+                    sizes: even(2),
+                });
+                self.next_split
+            }
+        };
+        self.place_after(with, tab);
+        Some(id)
+    }
+
+    /// Takes `tab` out of its split. A split left with one tab goes away; the
+    /// others keep their relative sizes.
+    pub fn unsplit(&mut self, tab: u64) -> bool {
+        let Some(at) = self.splits.iter().position(|s| s.tabs.contains(&tab)) else {
+            return false;
+        };
+        let split = &mut self.splits[at];
+        if let Some(i) = split.tabs.iter().position(|&t| t == tab) {
+            split.tabs.remove(i);
+            split.sizes.remove(i);
+        }
+        if split.tabs.len() < 2 {
+            self.splits.remove(at);
+        } else {
+            split.sizes = normalised(&split.sizes);
+        }
+        true
+    }
+
+    /// Sets a split's pane sizes. They are scaled to add up to one, and no pane
+    /// gets narrower than [`MIN_PANE`].
+    pub fn resize_split(&mut self, id: u64, sizes: &[f32]) -> bool {
+        let Some(split) = self.splits.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if sizes.len() != split.tabs.len() || sizes.iter().any(|s| !s.is_finite() || *s <= 0.0) {
+            return false;
+        }
+        let clamped: Vec<f32> = normalised(sizes).iter().map(|s| s.max(MIN_PANE)).collect();
+        split.sizes = normalised(&clamped);
+        true
     }
 
     /// Notes that `tab` is the one shown, for when its workspace is shown again.
@@ -485,6 +588,24 @@ impl Strip {
         true
     }
 
+    /// Moves `tab` right after `anchor`, into the same place and workspace.
+    fn place_after(&mut self, tab: u64, anchor: u64) {
+        let Some(from) = self.index(tab) else { return };
+        let moved = self.entries.remove(from);
+        let Some(at) = self.index(anchor) else {
+            self.entries.insert(from, moved);
+            return;
+        };
+        let anchor = &self.entries[at];
+        let entry = Entry {
+            tab: moved.tab,
+            place: anchor.place,
+            workspace: anchor.workspace,
+        };
+        self.entries.insert(at + 1, entry);
+        self.prune();
+    }
+
     fn entry(&self, tab: u64) -> Option<&Entry> {
         self.entries.iter().find(|e| e.tab == tab)
     }
@@ -508,6 +629,19 @@ impl Strip {
         let entries = &self.entries;
         self.folders
             .retain(|f| entries.iter().any(|e| e.place == Place::Folder(f.id)));
+    }
+}
+
+fn even(n: usize) -> Vec<f32> {
+    vec![1.0 / n as f32; n]
+}
+
+fn normalised(sizes: &[f32]) -> Vec<f32> {
+    let total: f32 = sizes.iter().sum();
+    if total > 0.0 {
+        sizes.iter().map(|s| s / total).collect()
+    } else {
+        even(sizes.len())
     }
 }
 
@@ -737,5 +871,86 @@ mod tests {
         assert!(s.unpin(1));
         assert_eq!(s.order(), [1, 3]);
         assert_eq!(s.workspace_of(1), Some(work));
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    #[test]
+    fn splitting_puts_tabs_side_by_side() {
+        let mut s = strip(&[1, 2, 3, 4]);
+        let id = s.split(1, 3).unwrap();
+        assert_eq!(s.split_of(3).unwrap().tabs, [1, 3]);
+        assert_eq!(s.order(), [1, 3, 2, 4]);
+        assert_eq!(s.split(3, 4), Some(id));
+        assert_eq!(s.split_of(1).unwrap().tabs, [1, 3, 4]);
+        assert!(close(&s.split_of(1).unwrap().sizes, &[1.0 / 3.0; 3]));
+        assert_eq!(s.order(), [1, 3, 4, 2]);
+        assert_eq!(s.split(1, 1), None);
+        assert_eq!(s.split(1, 99), None);
+        assert!(s.split_of(2).is_none());
+    }
+
+    #[test]
+    fn splits_hold_at_most_four_tabs() {
+        let mut s = strip(&[1, 2, 3, 4, 5]);
+        s.split(1, 2);
+        s.split(2, 3);
+        s.split(3, 4);
+        assert_eq!(s.split(4, 5), None);
+        assert_eq!(s.split_of(1).unwrap().tabs.len(), MAX_PANES);
+    }
+
+    #[test]
+    fn a_split_tab_follows_its_partner_into_folders_and_essentials() {
+        let mut s = strip(&[1, 2, 3]);
+        let f = s.new_folder("F", 2).unwrap();
+        s.split(2, 3);
+        assert_eq!(s.place(3), Some(Place::Folder(f)));
+        s.pin(1);
+        s.split(1, 2);
+        assert_eq!(s.place(2), Some(Place::Essentials));
+        assert_eq!(s.split_of(3), None);
+        assert!(s.folder(f).is_some());
+    }
+
+    #[test]
+    fn leaving_a_split() {
+        let mut s = strip(&[1, 2, 3]);
+        let id = s.split(1, 2).unwrap();
+        s.split(2, 3);
+        assert!(s.resize_split(id, &[2.0, 1.0, 1.0]));
+        assert!(s.unsplit(2));
+        assert!(close(
+            &s.split_of(1).unwrap().sizes,
+            &[2.0 / 3.0, 1.0 / 3.0]
+        ));
+        assert!(s.remove(3));
+        assert!(s.splits().is_empty());
+        assert!(!s.unsplit(1));
+    }
+
+    #[test]
+    fn moving_to_another_workspace_leaves_the_split() {
+        let mut s = strip(&[1, 2]);
+        s.split(1, 2);
+        let work = s.new_workspace();
+        s.move_to_workspace(2, work);
+        assert!(s.splits().is_empty());
+    }
+
+    #[test]
+    fn resizing_a_split() {
+        let mut s = strip(&[1, 2]);
+        let id = s.split(1, 2).unwrap();
+        assert!(s.resize_split(id, &[3.0, 1.0]));
+        assert!(close(&s.split_of(1).unwrap().sizes, &[0.75, 0.25]));
+        assert!(s.resize_split(id, &[1.0, 0.0001]));
+        assert!(s.split_of(1).unwrap().sizes[1] >= MIN_PANE * 0.9);
+        assert!(!s.resize_split(id, &[1.0]));
+        assert!(!s.resize_split(id, &[1.0, f32::NAN]));
+        assert!(!s.resize_split(id, &[1.0, -1.0]));
+        assert!(!s.resize_split(99, &[1.0, 1.0]));
     }
 }

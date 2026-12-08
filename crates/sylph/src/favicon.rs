@@ -37,23 +37,31 @@ fn to_rgba(icon: &Image) -> Option<RgbaImage> {
     let rgba: Vec<u8> = match icon.format {
         PixelFormat::RGBA8 => data
             .get(..pixels * 4)?
-            .chunks_exact(4)
-            .flat_map(|p| unpremultiply(p[0], p[1], p[2], p[3]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, a]| unpremultiply(r, g, b, a))
             .collect(),
         PixelFormat::BGRA8 => data
             .get(..pixels * 4)?
-            .chunks_exact(4)
-            .flat_map(|p| unpremultiply(p[2], p[1], p[0], p[3]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[b, g, r, a]| unpremultiply(r, g, b, a))
             .collect(),
         PixelFormat::RGB8 => data
             .get(..pixels * 3)?
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
             .collect(),
         PixelFormat::KA8 => data
             .get(..pixels * 2)?
-            .chunks_exact(2)
-            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[k, a]| [k, k, k, a])
             .collect(),
         PixelFormat::K8 => data
             .get(..pixels)?

@@ -1,0 +1,9 @@
+[package]
+name = "sylph-tabs"
+description = "Tab order for sylph: essentials, folders and loose tabs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

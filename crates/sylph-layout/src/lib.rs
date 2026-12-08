@@ -120,7 +120,7 @@ impl Preset {
         use Item::*;
         let bars = match self {
             Preset::SidebarAndSearch => vec![
-                Bar::new(Edge::Left, 248.0, [Essentials, Tabs, Workspaces]),
+                Bar::new(Edge::Left, 248.0, [Workspaces, Essentials, Tabs]),
                 Bar::new(
                     Edge::Top,
                     44.0,
@@ -144,7 +144,7 @@ impl Preset {
             ],
             Preset::Minimal => vec![Bar::new(Edge::Top, 40.0, [Navigation, Address])],
             Preset::RightHanded => vec![
-                Bar::new(Edge::Right, 248.0, [Essentials, Tabs, Workspaces]),
+                Bar::new(Edge::Right, 248.0, [Workspaces, Essentials, Tabs]),
                 Bar::new(
                     Edge::Top,
                     44.0,

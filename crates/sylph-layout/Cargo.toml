@@ -1,0 +1,9 @@
+[package]
+name = "sylph-layout"
+description = "Window chrome layouts for sylph: sidebar left, sidebar right or a top bar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

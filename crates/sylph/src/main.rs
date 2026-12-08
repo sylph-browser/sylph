@@ -12,7 +12,7 @@ use servo::{
     OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder, WebView, WebViewBuilder,
     WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
-use sylph_layout::{Frame, Layout, Metrics, arrange};
+use sylph_layout::{Frame, Metrics, Platform, Preset, Toolbars, arrange};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -32,7 +32,8 @@ struct Browser {
     window_context: Rc<WindowRenderingContext>,
     page_context: Rc<OffscreenRenderingContext>,
     page: RefCell<Option<WebView>>,
-    layout: Cell<Layout>,
+    preset: Cell<Preset>,
+    toolbars: RefCell<Toolbars>,
     compact: Cell<bool>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
@@ -43,7 +44,7 @@ impl Browser {
         let size = self.window.inner_size();
         let metrics = Metrics::default().scaled(self.window.scale_factor());
         let frame = arrange(
-            self.layout.get(),
+            &self.toolbars.borrow(),
             self.compact.get(),
             size.width,
             size.height,
@@ -83,7 +84,11 @@ impl Browser {
         page.paint();
         self.window_context.prepare_for_rendering();
         let gl = self.window_context.glow_gl_api();
-        chrome::draw(&gl, size.height, &chrome::shapes(&frame, &metrics));
+        chrome::draw(
+            &gl,
+            size.height,
+            &chrome::shapes(&frame, &self.toolbars.borrow(), &metrics),
+        );
         if let Some(blit) = self.page_context.render_to_parent_callback() {
             let (x, y, w, h) = chrome::gl_rect(frame.content, size.height);
             blit(&gl, GlRect::new(Point2D::new(x, y), Size2D::new(w, h)));
@@ -111,7 +116,9 @@ impl Browser {
         let m = self.modifiers.get();
         match key {
             KeyCode::KeyL if m.control_key() && m.shift_key() => {
-                self.layout.set(self.layout.get().next())
+                let preset = self.preset.get().next();
+                self.preset.set(preset);
+                *self.toolbars.borrow_mut() = preset.toolbars(Platform::current());
             }
             KeyCode::KeyS if m.control_key() && m.alt_key() => {
                 self.compact.set(!self.compact.get())
@@ -206,7 +213,8 @@ impl App {
             window_context,
             page_context,
             page: RefCell::new(None),
-            layout: Cell::new(Layout::default()),
+            preset: Cell::new(Preset::default()),
+            toolbars: RefCell::new(Preset::default().toolbars(Platform::current())),
             compact: Cell::new(false),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),

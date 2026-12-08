@@ -1,52 +1,96 @@
 use glow::HasContext;
-use sylph_layout::{Frame, Metrics, Rect};
+use sylph_layout::{Frame, Item, Metrics, Rect, Toolbars};
 
 pub const BACKGROUND: u32 = 0xEEF2F8;
 const PAGE_EDGE: u32 = 0xDDE3EE;
 const FIELD: u32 = 0xFFFFFF;
 const TAB_ACTIVE: u32 = 0xFFFFFF;
 const TAB_IDLE: u32 = 0xE3E8F1;
+const CONTROL: u32 = 0xD5DCE8;
 
 /// Flat placeholder shapes for the chrome until the HTML UI webview draws it.
-pub fn shapes(frame: &Frame, metrics: &Metrics) -> Vec<(Rect, u32)> {
-    let unit = metrics.gap.max(1.0);
-    let s = |v: f64| (v * unit / 8.0).round() as u32;
+pub fn shapes(frame: &Frame, toolbars: &Toolbars, metrics: &Metrics) -> Vec<(Rect, u32)> {
+    let s = |v: f64| (v * metrics.scale).round() as u32;
     let mut out = Vec::new();
 
-    if let Some(sidebar) = frame.sidebar {
-        let pad = s(10.0);
-        let x = sidebar.x + pad;
-        let width = sidebar.width.saturating_sub(2 * pad);
-        out.push((Rect::new(x, sidebar.y + pad, width, s(36.0)), FIELD));
-        let mut y = sidebar.y + pad + s(52.0);
-        for i in 0..6 {
-            let color = if i == 0 { TAB_ACTIVE } else { TAB_IDLE };
-            out.push((Rect::new(x, y, width, s(32.0)), color));
-            y += s(38.0);
+    for placed in &frame.bars {
+        let Some(bar) = toolbars.bars.get(placed.index) else {
+            continue;
+        };
+        let r = placed.rect;
+        if placed.edge.is_vertical() {
+            let pad = s(10.0);
+            let x = r.x + pad;
+            let width = r.width.saturating_sub(2 * pad);
+            let mut y = r.y + pad;
+            if bar.has(Item::WindowControls) {
+                y += s(32.0);
+            }
+            if bar.has(Item::Address) {
+                out.push((Rect::new(x, y, width, s(36.0)), FIELD));
+                y += s(52.0);
+            }
+            if bar.has(Item::Tabs) {
+                for i in 0..6 {
+                    let color = if i == 0 { TAB_ACTIVE } else { TAB_IDLE };
+                    out.push((Rect::new(x, y, width, s(32.0)), color));
+                    y += s(38.0);
+                }
+            }
+            continue;
         }
-    }
 
-    if let Some(strip) = frame.tab_strip {
-        let tab_width = s(200.0);
-        let mut x = strip.x + s(10.0);
-        for i in 0..4 {
-            let color = if i == 0 { TAB_ACTIVE } else { TAB_IDLE };
-            let height = strip.height.saturating_sub(s(10.0));
-            out.push((Rect::new(x, strip.y + s(6.0), tab_width, height), color));
-            x += tab_width + s(6.0);
+        let mut left = r.x + s(10.0);
+        let mut right = r.right().saturating_sub(s(10.0));
+        let controls = 3 * s(46.0);
+        if bar.items.first() == Some(&Item::WindowControls) {
+            for i in 0..3 {
+                out.push((
+                    Rect::new(
+                        left + i * s(20.0),
+                        (r.y + r.height / 2).saturating_sub(s(6.0)),
+                        s(12.0),
+                        s(12.0),
+                    ),
+                    CONTROL,
+                ));
+            }
+            left += s(76.0);
+        } else if bar.items.last() == Some(&Item::WindowControls) {
+            right = r.right().saturating_sub(controls);
+            for i in 0..3 {
+                out.push((
+                    Rect::new(
+                        right + i * s(46.0) + s(17.0),
+                        (r.y + r.height / 2).saturating_sub(s(6.0)),
+                        s(12.0),
+                        s(12.0),
+                    ),
+                    CONTROL,
+                ));
+            }
+            right = right.saturating_sub(s(10.0));
         }
-    }
-
-    if let Some(toolbar) = frame.toolbar {
-        out.push((
-            Rect::new(
-                toolbar.x + s(96.0),
-                toolbar.y + s(6.0),
-                toolbar.width.saturating_sub(s(192.0)),
-                toolbar.height.saturating_sub(s(12.0)),
-            ),
-            FIELD,
-        ));
+        let height = r.height.saturating_sub(s(12.0));
+        if bar.has(Item::Tabs) {
+            let tab_width = s(200.0);
+            let mut x = left;
+            for i in 0..4 {
+                if x + tab_width > right {
+                    break;
+                }
+                let color = if i == 0 { TAB_ACTIVE } else { TAB_IDLE };
+                out.push((Rect::new(x, r.y + s(6.0), tab_width, height), color));
+                x += tab_width + s(6.0);
+            }
+        } else if bar.has(Item::Address) {
+            if bar.has(Item::Navigation) {
+                left += s(96.0);
+            }
+            let width = right.saturating_sub(left).min(s(720.0));
+            let x = left + (right.saturating_sub(left) - width) / 2;
+            out.push((Rect::new(x, r.y + s(6.0), width, height), FIELD));
+        }
     }
 
     let c = frame.content;
@@ -100,7 +144,7 @@ unsafe fn set_clear_color(gl: &glow::Context, rgb: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sylph_layout::{Layout, arrange};
+    use sylph_layout::{Platform, Preset, arrange};
 
     #[test]
     fn gl_rect_flips_y() {
@@ -109,11 +153,18 @@ mod tests {
     }
 
     #[test]
-    fn every_layout_draws_something() {
+    fn shapes_stay_inside_the_window() {
         let m = Metrics::default();
-        for layout in Layout::ALL {
-            let frame = arrange(layout, false, 1280, 800, &m);
-            assert!(!shapes(&frame, &m).is_empty(), "{layout:?}");
+        for platform in [Platform::Windows, Platform::MacOs] {
+            for preset in Preset::ALL {
+                let t = preset.toolbars(platform);
+                let frame = arrange(&t, false, 1280, 800, &m);
+                let shapes = shapes(&frame, &t, &m);
+                assert!(!shapes.is_empty(), "{preset:?}");
+                for (r, _) in shapes {
+                    assert!(r.right() <= 1281 && r.bottom() <= 801, "{preset:?} {r:?}");
+                }
+            }
         }
     }
 }

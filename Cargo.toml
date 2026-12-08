@@ -18,6 +18,8 @@ url = "2.5"
 http = "1"
 glow = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
 
 [profile.release]
 lto = "thin"

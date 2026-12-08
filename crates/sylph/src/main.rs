@@ -2,6 +2,7 @@
 
 mod chrome;
 mod engine;
+mod favicon;
 mod ui;
 
 use std::cell::{Cell, RefCell};
@@ -46,6 +47,8 @@ struct Tab {
     webview: WebView,
     context: Rc<OffscreenRenderingContext>,
     title: String,
+    /// PNG data URL of the page icon, once the page has one.
+    favicon: Option<String>,
     loading: bool,
     crashed: Option<String>,
 }
@@ -234,6 +237,7 @@ impl Browser {
                 .map(|t| TabInfo {
                     id: t.id,
                     title: t.title.clone(),
+                    favicon: t.favicon.clone(),
                     url: url_of(&t.webview),
                     loading: t.loading,
                     crashed: t.crashed.is_some(),
@@ -369,6 +373,7 @@ impl Browser {
                 webview,
                 context,
                 title: String::new(),
+                favicon: None,
                 loading: true,
                 crashed: None,
             });
@@ -641,6 +646,14 @@ impl WebViewDelegate for Browser {
         self.push_state();
     }
 
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let icon = webview
+            .favicon()
+            .and_then(|image| favicon::data_url(&image));
+        self.with_tab(&webview, |t| t.favicon = icon);
+        self.push_state();
+    }
+
     fn notify_url_changed(&self, webview: WebView, _: Url) {
         if self.tab_index(&webview).is_some() {
             self.push_state();
@@ -649,7 +662,13 @@ impl WebViewDelegate for Browser {
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         let loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
-        self.with_tab(&webview, |t| t.loading = loading);
+        self.with_tab(&webview, |t| {
+            t.loading = loading;
+            // A new document brings its own icon, if any.
+            if matches!(status, LoadStatus::Started) {
+                t.favicon = None;
+            }
+        });
         if self.tab_index(&webview).is_some() {
             self.push_state();
         }

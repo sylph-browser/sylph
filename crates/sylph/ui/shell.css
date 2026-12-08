@@ -280,6 +280,9 @@ button.icon svg { width: 17px; height: 17px; }
 #crash summary { cursor: default; }
 #crash pre { margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: #F6F7FB; text-align: left; white-space: pre-wrap; word-break: break-word; }
 .favicon.blank { background: #E3E8F1; }
+.favicon.image { background: transparent; }
+.favicon img { width: 16px; height: 16px; object-fit: contain; pointer-events: none; }
+.essential .favicon img { width: 20px; height: 20px; }
 
 .essentials {
   display: grid;

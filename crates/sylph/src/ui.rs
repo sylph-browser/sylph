@@ -225,6 +225,7 @@ pub fn resolve_input(text: &str) -> Option<Url> {
 pub struct TabInfo {
     pub id: u64,
     pub title: String,
+    pub favicon: Option<String>,
     pub url: String,
     pub loading: bool,
     pub crashed: bool,
@@ -272,10 +273,13 @@ impl ShellState<'_> {
             }
             let _ = write!(
                 out,
-                "{{\"id\":{},\"title\":{},\"url\":{},\"loading\":{},\"crashed\":{},\"place\":{}}}",
+                "{{\"id\":{},\"title\":{},\"url\":{},\"favicon\":{},\"loading\":{},\"crashed\":{},\"place\":{}}}",
                 tab.id,
                 quote(&tab.title),
                 quote(&tab.url),
+                tab.favicon
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), quote),
                 tab.loading,
                 tab.crashed,
                 place_json(tab.place)
@@ -470,6 +474,7 @@ mod tests {
             tabs: &[TabInfo {
                 id: 3,
                 title: "Servo".into(),
+                favicon: None,
                 url: "https://servo.org/".into(),
                 loading: true,
                 crashed: false,
@@ -493,6 +498,7 @@ mod tests {
         assert!(json.contains(
             "\"crashed\":\"panic\",\"platform\":\"windows\",\"active\":3,\"tabs\":[{\"id\":3,"
         ));
+        assert!(json.contains("\"favicon\":null,\"loading\":true"));
         assert!(json.ends_with("}}"));
     }
 }

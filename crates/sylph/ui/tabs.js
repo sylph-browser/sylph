@@ -13,9 +13,21 @@ function tabLabel(tab) {
 
 function favicon(tab, label) {
   const node = el("div", "favicon");
+  const letter = () => {
+    node.classList.remove("image");
+    node.textContent = (label.host.replace(/^www\./, "")[0] || "s").toUpperCase();
+  };
   if (tab.crashed) node.innerHTML = svg("crash");
   else if (label.blank) node.classList.add("blank");
-  else node.textContent = (label.host.replace(/^www\./, "")[0] || "s").toUpperCase();
+  else if (tab.favicon) {
+    const img = el("img");
+    img.alt = "";
+    img.draggable = false;
+    img.addEventListener("error", letter);
+    img.src = tab.favicon;
+    node.classList.add("image");
+    node.append(img);
+  } else letter();
   return node;
 }
 

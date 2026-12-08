@@ -7369,9 +7369,11 @@ checksum = "e454d048db5527d000bfddb77bd072bbf3a1e2ae785f16d9bd116e07c2ab45eb"
 name = "sylph"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "euclid",
  "glow",
  "http",
+ "image",
  "rustls",
  "servo",
  "sylph-layout",

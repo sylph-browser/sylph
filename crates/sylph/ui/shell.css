@@ -453,3 +453,10 @@ button.icon svg { width: 17px; height: 17px; }
 .split-row > .tab.on-screen:not(:hover) { background: #fff; }
 .horizontal .split-row { flex: 0 1 300px; padding: 2px; }
 .horizontal .split-row > .tab { height: 28px; min-width: 48px; }
+
+/* Compact mode: a bar shown over the page while the pointer is at its edge */
+.bar.peek { background: radial-gradient(120% 90% at 0% 0%, #F4F1FF 0%, var(--bg) 45%, #EAF3F8 100%); }
+.bar.peek.left { box-shadow: inset -1px 0 0 var(--edge); }
+.bar.peek.right { box-shadow: inset 1px 0 0 var(--edge); }
+.bar.peek.top { box-shadow: inset 0 -1px 0 var(--edge); }
+.bar.peek.bottom { box-shadow: inset 0 1px 0 var(--edge); }

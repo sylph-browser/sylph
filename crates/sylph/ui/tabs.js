@@ -205,8 +205,11 @@ function openMenu(x, y, entries) {
 
 function placeMenu(x, y) {
   const box = menu.getBoundingClientRect();
-  menu.style.left = Math.max(6, Math.min(x, innerWidth - box.width - 6)) + "px";
-  menu.style.top = Math.max(6, Math.min(y, innerHeight - box.height - 6)) + "px";
+  // Over the page in compact mode only the bar itself is drawn, so the menu stays inside it.
+  const peek = document.querySelector(".bar.peek");
+  const area = peek ? peek.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  menu.style.left = Math.max(area.left + 6, Math.min(x, area.right - box.width - 6)) + "px";
+  menu.style.top = Math.max(area.top + 6, Math.min(y, area.bottom - box.height - 6)) + "px";
 }
 
 function tabMenu(id, place) {

@@ -129,7 +129,7 @@ function rebuild() {
   root.replaceChildren();
   for (const bar of state.bars) {
     const vertical = bar.edge === "left" || bar.edge === "right";
-    const node = el("div", `bar ${bar.edge} ${vertical ? "vertical" : "horizontal"}`);
+    const node = el("div", `bar ${bar.edge} ${vertical ? "vertical" : "horizontal"}${state.peek ? " peek" : ""}`);
     Object.assign(node.style, { left: bar.x + "px", top: bar.y + "px", width: bar.w + "px", height: bar.h + "px" });
     const host = vertical ? el("div", "island") : node;
     for (const item of bar.items) {
@@ -198,6 +198,16 @@ window.sylph = {
     if (document.activeElement) document.activeElement.blur();
   },
 };
+
+// Tells the browser while something is being typed, so a bar shown over the
+// page in compact mode stays until the typing is done.
+const isText = (node) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
+document.addEventListener("focusin", (event) => {
+  if (isText(event.target)) send("text-focus", { on: 1 });
+});
+document.addEventListener("focusout", (event) => {
+  if (isText(event.target)) send("text-focus", { on: 0 });
+});
 
 document.querySelector("#crash .mark").innerHTML = svg("crash");
 document.querySelector("#crash .primary").addEventListener("click", () => send("reload"));

@@ -9,4 +9,8 @@ repository.workspace = true
 [dependencies]
 sylph-layout.workspace = true
 winit.workspace = true
-softbuffer.workspace = true
+servo.workspace = true
+euclid.workspace = true
+url.workspace = true
+glow.workspace = true
+rustls.workspace = true

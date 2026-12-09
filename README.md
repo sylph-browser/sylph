@@ -43,6 +43,20 @@ The address field takes a URL, a bare host such as `servo.org`, or a search, whi
 | `Ctrl+Shift+L` | Switch to the next preset |
 | `Ctrl+Alt+S` | Compact mode: only the bar with the address field stays |
 
+## Settings
+
+sylph keeps `settings.toml` and `history.json` in `%APPDATA%\sylph` on Windows, `~/Library/Application Support/sylph` on macOS and `$XDG_CONFIG_HOME/sylph` (or `~/.config/sylph`) elsewhere. Set `SYLPH_CONFIG_DIR` to use another folder.
+
+```toml
+version = 1
+layout = "breeze"   # breeze, drift, classic, calm, mirror or layers
+compact = false
+theme = "system"    # system, light or dark
+search = "https://duckduckgo.com/?q={query}"
+```
+
+A file sylph cannot read is renamed to `settings.toml.bad` and the defaults are used.
+
 The [project board](https://github.com/orgs/sylph-browser/projects/1) tracks what is being worked on.
 
 ## Building from source
@@ -70,6 +84,7 @@ cargo test --workspace
 | `crates/sylph` | The browser binary: window, Servo webviews, input routing and the `sylph://` scheme |
 | `crates/sylph/ui` | The browser interface in HTML, CSS and JavaScript |
 | `crates/sylph-layout` | Toolbars, presets and window layout, with unit tests |
+| `crates/sylph-settings` | Settings and history files, with unit tests |
 | `crates/sylph-tabs` | Tab order: essentials, folders and loose tabs, with unit tests |
 | `assets/brand` | Logo, icon and wordmark in SVG, plus PNG and ICO exports |
 

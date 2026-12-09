@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sylph", "crates/sylph-layout", "crates/sylph-tabs"]
+members = ["crates/sylph", "crates/sylph-layout", "crates/sylph-settings", "crates/sylph-tabs"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,10 @@ repository = "https://github.com/sylph-browser/sylph"
 [workspace.dependencies]
 sylph-layout = { path = "crates/sylph-layout" }
 sylph-tabs = { path = "crates/sylph-tabs" }
+sylph-settings = { path = "crates/sylph-settings" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
 winit = "0.30"
 servo = "0.8"
 euclid = "0.22"

@@ -10,6 +10,7 @@ use servo::protocol_handler::{
     ResourceFetchTiming, Response, ResponseBody,
 };
 use sylph_layout::{Edge, Frame, Item, Rect, Toolbars};
+use sylph_settings::{Settings, Visit};
 use sylph_tabs::{Folder, MAX_PANES, Place, Split, Workspace};
 use url::Url;
 
@@ -288,7 +289,7 @@ impl ProtocolHandler for Handler {
 
 /// Turns what the user typed into the address field into a URL: a full URL,
 /// a bare host like `example.org`, or a web search.
-pub fn resolve_input(text: &str) -> Option<Url> {
+pub fn resolve_input(text: &str, settings: &Settings) -> Option<Url> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -306,9 +307,7 @@ pub fn resolve_input(text: &str) -> Option<Url> {
     if looks_like_host && let Ok(url) = Url::parse(&format!("https://{text}")) {
         return Some(url);
     }
-    let mut search = Url::parse("https://duckduckgo.com/").ok()?;
-    search.query_pairs_mut().append_pair("q", text);
-    Some(search)
+    Url::parse(&settings.search_url(text)).ok()
 }
 
 pub struct TabInfo {
@@ -498,11 +497,17 @@ fn item_name(item: Item) -> &'static str {
 }
 
 /// What `sylph.openCommandBar(...)` gets: whether Enter opens a new tab, the
-/// active tab's URL, and pages visited this session as `(url, title)`.
-pub fn command_bar_json(new_tab: bool, url: &str, history: &[(String, String)]) -> String {
+/// active tab's URL, and visited pages.
+pub fn command_bar_json(new_tab: bool, url: &str, history: &[Visit]) -> String {
     let entries: Vec<String> = history
         .iter()
-        .map(|(url, title)| format!("{{\"url\":{},\"title\":{}}}", quote(url), quote(title)))
+        .map(|v| {
+            format!(
+                "{{\"url\":{},\"title\":{}}}",
+                quote(&v.url),
+                quote(&v.title)
+            )
+        })
         .collect();
     format!(
         "{{\"newTab\":{},\"url\":{},\"history\":[{}]}}",
@@ -651,7 +656,8 @@ mod tests {
 
     #[test]
     fn resolves_address_input() {
-        let r = |s: &str| resolve_input(s).map(|u| u.to_string());
+        let settings = Settings::default();
+        let r = |s: &str| resolve_input(s, &settings).map(|u| u.to_string());
         assert_eq!(r("https://servo.org"), Some("https://servo.org/".into()));
         assert_eq!(r("servo.org"), Some("https://servo.org/".into()));
         assert_eq!(r("localhost:8080"), Some("https://localhost:8080/".into()));
@@ -672,7 +678,10 @@ mod tests {
         let json = command_bar_json(
             true,
             "https://a.org/",
-            &[("https://b.org/".into(), "B \"b\"".into())],
+            &[Visit {
+                url: "https://b.org/".into(),
+                title: "B \"b\"".into(),
+            }],
         );
         assert_eq!(
             json,

@@ -53,6 +53,7 @@ layout = "breeze"   # breeze, drift, classic, calm, mirror or layers
 compact = false
 theme = "system"    # system, light or dark
 search = "https://duckduckgo.com/?q={query}"
+setup_done = true     # false shows the first-run setup again
 ```
 
 A file sylph cannot read is renamed to `settings.toml.bad` and the defaults are used.

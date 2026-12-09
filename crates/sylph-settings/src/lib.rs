@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod import;
+
 /// The settings schema this build writes.
 pub const VERSION: u32 = 1;
 
@@ -28,6 +30,12 @@ pub enum Theme {
 }
 
 impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+
+    pub fn from_name(name: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|t| t.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Theme::System => "system",
@@ -47,6 +55,8 @@ pub struct Settings {
     pub theme: Theme,
     /// Search URL with `{query}` where the search terms go.
     pub search: String,
+    /// Whether the first-run setup has been finished or skipped.
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +67,7 @@ impl Default for Settings {
             compact: false,
             theme: Theme::default(),
             search: DEFAULT_SEARCH.into(),
+            setup_done: false,
         }
     }
 }

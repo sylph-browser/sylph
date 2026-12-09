@@ -183,6 +183,7 @@ function refresh() {
 window.sylph = {
   update(next) {
     state = next;
+    document.documentElement.dataset.theme = next.dark ? "dark" : "light";
     const key = JSON.stringify([next.bars, next.content]);
     if (key !== layoutKey) {
       layoutKey = key;
@@ -193,6 +194,10 @@ window.sylph = {
       }
     }
     refresh();
+    renderSetup();
+  },
+  imported(result) {
+    imported(result);
   },
   openCommandBar(data) {
     openCommandBar(data);

@@ -9,8 +9,9 @@ use servo::protocol_handler::{
     DoneChannel, FetchContext, HttpStatus, NetworkError, ProtocolHandler, Request,
     ResourceFetchTiming, Response, ResponseBody,
 };
-use sylph_layout::{Edge, Frame, Item, Rect, Toolbars};
-use sylph_settings::{Settings, Visit};
+use sylph_layout::{Edge, Frame, Item, Preset, Rect, Toolbars};
+use sylph_settings::import::Source;
+use sylph_settings::{Settings, Theme, Visit};
 use sylph_tabs::{Folder, MAX_PANES, Place, Split, Workspace};
 use url::Url;
 
@@ -51,6 +52,26 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/command.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../ui/command.js"),
+    ),
+    (
+        "/setup.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/setup.js"),
+    ),
+    (
+        "/brand/mark.svg",
+        "image/svg+xml",
+        include_bytes!("../../../assets/brand/mark.svg"),
+    ),
+    (
+        "/brand/wordmark.svg",
+        "image/svg+xml",
+        include_bytes!("../../../assets/brand/wordmark-plain.svg"),
+    ),
+    (
+        "/brand/wordmark-white.svg",
+        "image/svg+xml",
+        include_bytes!("../../../assets/brand/wordmark-plain-white.svg"),
     ),
 ];
 
@@ -103,6 +124,13 @@ pub enum Command {
     OverlayRect(Option<[f64; 4]>),
     /// Opens what was typed in a new tab.
     Open(String),
+    /// Switches to the named layout preset.
+    SetLayout(Preset),
+    SetTheme(Theme),
+    /// Imports history from another browser.
+    Import(Source),
+    /// Ends the first-run setup.
+    FinishSetup,
 }
 
 /// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
@@ -208,6 +236,10 @@ impl Command {
                 })())
             }
             "/open" => Command::Open(query("to")?),
+            "/layout" => Command::SetLayout(Preset::from_name(&query("name")?)?),
+            "/theme" => Command::SetTheme(Theme::from_name(&query("name")?)?),
+            "/import" => Command::Import(Source::from_name(&query("from")?)?),
+            "/finish-setup" => Command::FinishSetup,
             "/resize-split" => Command::ResizeSplit(id("id")?, parse_sizes(&query("sizes")?)?),
             _ => return None,
         })
@@ -347,6 +379,13 @@ pub struct ShellState<'a> {
     pub panes: &'a [(u64, Rect)],
     /// In compact mode, the edge whose bars are shown over the page.
     pub peek: Option<Edge>,
+    /// The layout preset in use.
+    pub layout: Preset,
+    /// The theme setting, and whether the shell is drawn dark.
+    pub theme: Theme,
+    pub dark: bool,
+    /// While the first-run setup is open, the browsers history can be imported from.
+    pub setup: Option<&'a [Source]>,
 }
 
 impl ShellState<'_> {
@@ -456,7 +495,21 @@ impl ShellState<'_> {
             }
             let _ = write!(out, "{{\"id\":{},{}}}", tab, self.rect(*rect));
         }
-        out.push_str("]}");
+        let _ = write!(
+            out,
+            "],\"layout\":{},\"theme\":{},\"dark\":{},\"setup\":",
+            quote(&self.layout.name().to_ascii_lowercase()),
+            quote(self.theme.name()),
+            self.dark
+        );
+        match self.setup {
+            Some(sources) => {
+                let names: Vec<String> = sources.iter().map(|s| quote(s.name())).collect();
+                let _ = write!(out, "{{\"sources\":[{}]}}", names.join(","));
+            }
+            None => out.push_str("null"),
+        }
+        out.push('}');
         out
     }
 
@@ -639,6 +692,21 @@ mod tests {
             Some(Command::OverlayRect(None))
         );
         assert_eq!(
+            cmd("sylph://cmd/layout?name=calm"),
+            Some(Command::SetLayout(Preset::Calm))
+        );
+        assert_eq!(cmd("sylph://cmd/layout?name=nope"), None);
+        assert_eq!(
+            cmd("sylph://cmd/theme?name=dark"),
+            Some(Command::SetTheme(Theme::Dark))
+        );
+        assert_eq!(
+            cmd("sylph://cmd/import?from=firefox"),
+            Some(Command::Import(Source::Firefox))
+        );
+        assert_eq!(cmd("sylph://cmd/import?from=opera"), None);
+        assert_eq!(cmd("sylph://cmd/finish-setup"), Some(Command::FinishSetup));
+        assert_eq!(
             cmd("sylph://cmd/open?to=servo.org"),
             Some(Command::Open("servo.org".into()))
         );
@@ -752,8 +820,15 @@ mod tests {
                 (4, Rect::new(416, 80, 1200, 200)),
             ],
             peek: Some(Edge::Left),
+            layout: Preset::Mirror,
+            theme: Theme::System,
+            dark: true,
+            setup: Some(&[Source::Chrome, Source::Firefox]),
         }
         .to_json();
+        assert!(json.ends_with(
+            "\"layout\":\"mirror\",\"theme\":\"system\",\"dark\":true,\"setup\":{\"sources\":[\"chrome\",\"firefox\"]}}"
+        ));
         assert!(json.contains("\"peek\":\"left\",\"split\":"));
         assert!(json.contains("\"crashed\":false,\"place\":\"folder-2\",\"split\":1}],\"folders\":[{\"id\":\"folder-2\",\"name\":\"Rust \\\"docs\\\"\",\"open\":false}]"));
         assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));
@@ -765,8 +840,8 @@ mod tests {
         assert!(json.contains(
             "\"workspace\":1,\"workspaces\":[{\"id\":1,\"name\":\"Home\",\"icon\":\"home\",\"accent\":\"#5A5BE0\"}],\"bars\""
         ));
-        assert!(json.ends_with(
-            "\"split\":{\"id\":1,\"sizes\":[0.2500,0.7500]},\"panes\":[{\"id\":3,\"x\":0,\"y\":40,\"w\":200,\"h\":100},{\"id\":4,\"x\":208,\"y\":40,\"w\":600,\"h\":100}]}"
+        assert!(json.contains(
+            "\"split\":{\"id\":1,\"sizes\":[0.2500,0.7500]},\"panes\":[{\"id\":3,\"x\":0,\"y\":40,\"w\":200,\"h\":100},{\"id\":4,\"x\":208,\"y\":40,\"w\":600,\"h\":100}],\"layout\""
         ));
     }
 }

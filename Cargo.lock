@@ -7391,6 +7391,7 @@ version = "0.1.0"
 name = "sylph-settings"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",

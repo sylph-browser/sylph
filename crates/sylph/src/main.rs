@@ -22,7 +22,8 @@ use sylph_layout::{
     Edge, Frame, Metrics, PlacedBar, Platform, Preset, Rect, Toolbars, arrange, edge_at, panes,
     peek,
 };
-use sylph_settings::{HISTORY_LIMIT, Settings, Store, Visit};
+use sylph_settings::import::{self, Source};
+use sylph_settings::{HISTORY_LIMIT, Settings, Store, Theme, Visit};
 use sylph_tabs::{Place, Strip};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -96,6 +97,8 @@ struct Browser {
     settings: RefCell<Settings>,
     /// Visited pages, newest first.
     history: RefCell<Vec<Visit>>,
+    /// While the first-run setup is open, the browsers history can be imported from.
+    setup: RefCell<Option<Vec<Source>>>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
@@ -265,7 +268,11 @@ impl Browser {
 
     /// The tabs that belong on screen and where: the active tab's split, or the
     /// active tab alone.
+    /// The tabs on screen and where. None while the setup covers the window.
     fn panes(&self) -> Vec<(u64, Rect)> {
+        if self.setup.borrow().is_some() {
+            return Vec::new();
+        }
         let Some(active) = self.active_id() else {
             return Vec::new();
         };
@@ -412,6 +419,7 @@ impl Browser {
                 .collect();
             let folders: Vec<_> = strip.visible_folders().into_iter().cloned().collect();
             let panes = self.panes();
+            let setup = self.setup.borrow();
             let mut frame = self.frame();
             frame.bars.extend(self.peek_bars());
             let toolbars = self.toolbars.borrow();
@@ -439,6 +447,10 @@ impl Browser {
                 split: active.and_then(|t| strip.split_of(t.id)),
                 panes: &panes,
                 peek: self.peek.get().filter(|_| self.compact.get()),
+                layout: self.preset.get(),
+                theme: self.settings.borrow().theme,
+                dark: self.dark(),
+                setup: setup.as_deref(),
             };
             format!("window.sylph && sylph.update({})", state.to_json())
         };
@@ -588,6 +600,40 @@ impl Browser {
         self.settings.borrow_mut().layout = preset.name().to_ascii_lowercase();
         self.save_settings();
         self.relayout();
+    }
+
+    /// Whether the shell is drawn dark: the theme setting, or the system's.
+    fn dark(&self) -> bool {
+        match self.settings.borrow().theme {
+            Theme::Dark => true,
+            Theme::Light => false,
+            Theme::System => self.window.theme() == Some(winit::window::Theme::Dark),
+        }
+    }
+
+    fn import(&self, source: Source) {
+        let result = import::history(source).map(|visits| {
+            let mut history = self.history.borrow_mut();
+            let added = import::merge(&mut history, visits);
+            if let Err(e) = self.store.save_history(&history) {
+                eprintln!("sylph: save history: {e}");
+            }
+            added
+        });
+        let json = match result {
+            Ok(added) => format!(
+                "{{\"from\":{},\"added\":{added}}}",
+                ui::quote(source.name())
+            ),
+            Err(e) => format!(
+                "{{\"from\":{},\"error\":{}}}",
+                ui::quote(source.name()),
+                ui::quote(&e)
+            ),
+        };
+        if let Some(shell) = self.shell() {
+            shell.evaluate_javascript(format!("window.sylph && sylph.imported({json})"), |_| {});
+        }
     }
 
     fn save_settings(&self) {
@@ -782,7 +828,24 @@ impl Browser {
         match command {
             Command::Ready => {
                 self.shell_ready.set(true);
+                if self.setup.borrow().is_some() {
+                    self.focus(Target::Shell);
+                }
                 self.push_state();
+            }
+            Command::SetLayout(preset) => self.apply_preset(preset),
+            Command::SetTheme(theme) => {
+                self.settings.borrow_mut().theme = theme;
+                self.save_settings();
+                self.push_state();
+            }
+            Command::Import(source) => self.import(source),
+            Command::FinishSetup => {
+                self.setup.replace(None);
+                self.settings.borrow_mut().setup_done = true;
+                self.save_settings();
+                self.focus(Target::Page);
+                self.relayout();
             }
             Command::Navigate(text) => {
                 if let (Some(url), Some(page)) = (
@@ -921,6 +984,9 @@ impl Browser {
     /// Handles a shortcut key. Returns false if the key is not a shortcut, so it
     /// goes to the focused webview instead. Releases of shortcut keys are swallowed.
     fn shortcut(&self, key: KeyCode, pressed: bool) -> bool {
+        if self.setup.borrow().is_some() {
+            return false;
+        }
         let m = self.modifiers.get();
         let ctrl = m.control_key();
         let shift = m.shift_key();
@@ -1147,6 +1213,7 @@ impl App {
         settings: Settings,
     ) -> Result<Rc<Browser>, String> {
         let preset = Preset::from_name(&settings.layout).unwrap_or_default();
+        let setup = (!settings.setup_done).then(import::available);
         let history = store.load_history();
         let attributes = Window::default_attributes()
             .with_title("sylph")
@@ -1213,6 +1280,7 @@ impl App {
             store,
             settings: RefCell::new(settings),
             history: RefCell::new(history),
+            setup: RefCell::new(setup),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),
@@ -1294,6 +1362,7 @@ impl ApplicationHandler<Wake> for App {
                 browser.relayout();
             }
             WindowEvent::ModifiersChanged(m) => browser.modifiers.set(m.state()),
+            WindowEvent::ThemeChanged(_) => browser.push_state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed && !event.repeat;
                 let handled = match event.physical_key {

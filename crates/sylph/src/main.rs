@@ -22,6 +22,7 @@ use sylph_layout::{
     Edge, Frame, Metrics, PlacedBar, Platform, Preset, Rect, Toolbars, arrange, edge_at, panes,
     peek,
 };
+use sylph_settings::{HISTORY_LIMIT, Settings, Store, Visit};
 use sylph_tabs::{Place, Strip};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -42,9 +43,6 @@ const NEW_TAB: &str = "about:blank";
 /// bar to slide in, and how far past the bar it may wander before it hides.
 const PEEK_REACH: f64 = 6.0;
 const PEEK_MARGIN: f64 = 24.0;
-
-/// How many visited pages the command bar remembers.
-const HISTORY_LIMIT: usize = 500;
 
 /// Where keyboard input goes: the shell, or the active tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,8 +92,10 @@ struct Browser {
     text_focus: Cell<bool>,
     /// Where the open command bar is drawn over the page, in device pixels.
     command_bar: Cell<Option<Rect>>,
-    /// Pages visited this session as `(url, title)`, newest first.
-    history: RefCell<Vec<(String, String)>>,
+    store: Rc<Store>,
+    settings: RefCell<Settings>,
+    /// Visited pages, newest first.
+    history: RefCell<Vec<Visit>>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
@@ -512,9 +512,18 @@ impl Browser {
         let Some(title) = title else { return };
         let url = url.to_string();
         let mut history = self.history.borrow_mut();
-        history.retain(|(u, _)| *u != url);
-        history.insert(0, (url, title));
+        if history
+            .first()
+            .is_some_and(|v| v.url == url && v.title == title)
+        {
+            return;
+        }
+        history.retain(|v| v.url != url);
+        history.insert(0, Visit { url, title });
         history.truncate(HISTORY_LIMIT);
+        if let Err(e) = self.store.save_history(&history) {
+            eprintln!("sylph: save history: {e}");
+        }
     }
 
     /// Which webview is under the pointer, and the pointer in its coordinates.
@@ -576,7 +585,15 @@ impl Browser {
     fn apply_preset(&self, preset: Preset) {
         self.preset.set(preset);
         *self.toolbars.borrow_mut() = preset.toolbars(Platform::current());
+        self.settings.borrow_mut().layout = preset.name().to_ascii_lowercase();
+        self.save_settings();
         self.relayout();
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.store.save_settings(&self.settings.borrow()) {
+            eprintln!("sylph: save settings: {e}");
+        }
     }
 
     fn new_context(&self) -> Rc<OffscreenRenderingContext> {
@@ -768,7 +785,10 @@ impl Browser {
                 self.push_state();
             }
             Command::Navigate(text) => {
-                if let (Some(url), Some(page)) = (ui::resolve_input(&text), self.page()) {
+                if let (Some(url), Some(page)) = (
+                    ui::resolve_input(&text, &self.settings.borrow()),
+                    self.page(),
+                ) {
                     self.with_tab(&page, |t| t.crashed = None);
                     page.load(url);
                     self.focus(Target::Page);
@@ -799,6 +819,8 @@ impl Browser {
             }
             Command::ToggleCompact => {
                 self.compact.set(!self.compact.get());
+                self.settings.borrow_mut().compact = self.compact.get();
+                self.save_settings();
                 self.peek.set(None);
                 self.relayout();
             }
@@ -871,7 +893,8 @@ impl Browser {
                 self.window.request_redraw();
             }
             Command::Open(text) => {
-                if let Some(url) = ui::resolve_input(&text) {
+                let url = ui::resolve_input(&text, &self.settings.borrow());
+                if let Some(url) = url {
                     self.open_tab(url);
                     self.focus(Target::Page);
                 }
@@ -1105,13 +1128,26 @@ impl WebViewDelegate for Browser {
 }
 
 enum App {
-    Starting { waker: Waker, url: Url },
+    Starting {
+        waker: Waker,
+        url: Url,
+        store: Rc<Store>,
+        settings: Settings,
+    },
     Running(Rc<Browser>),
     Failed,
 }
 
 impl App {
-    fn start(event_loop: &ActiveEventLoop, waker: Waker, url: Url) -> Result<Rc<Browser>, String> {
+    fn start(
+        event_loop: &ActiveEventLoop,
+        waker: Waker,
+        url: Url,
+        store: Rc<Store>,
+        settings: Settings,
+    ) -> Result<Rc<Browser>, String> {
+        let preset = Preset::from_name(&settings.layout).unwrap_or_default();
+        let history = store.load_history();
         let attributes = Window::default_attributes()
             .with_title("sylph")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
@@ -1168,13 +1204,15 @@ impl App {
             quit: Cell::new(false),
             commands,
             shell_ready: Cell::new(false),
-            preset: Cell::new(Preset::default()),
-            toolbars: RefCell::new(Preset::default().toolbars(Platform::current())),
-            compact: Cell::new(false),
+            preset: Cell::new(preset),
+            toolbars: RefCell::new(preset.toolbars(Platform::current())),
+            compact: Cell::new(settings.compact),
             peek: Cell::new(None),
             text_focus: Cell::new(false),
             command_bar: Cell::new(None),
-            history: RefCell::new(Vec::new()),
+            store,
+            settings: RefCell::new(settings),
+            history: RefCell::new(history),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),
@@ -1201,10 +1239,22 @@ impl App {
 
 impl ApplicationHandler<Wake> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let App::Starting { waker, url } = self else {
+        let App::Starting {
+            waker,
+            url,
+            store,
+            settings,
+        } = self
+        else {
             return;
         };
-        match App::start(event_loop, waker.clone(), url.clone()) {
+        match App::start(
+            event_loop,
+            waker.clone(),
+            url.clone(),
+            store.clone(),
+            settings.clone(),
+        ) {
             Ok(browser) => *self = App::Running(browser),
             Err(err) => {
                 eprintln!("sylph: {err}");
@@ -1325,9 +1375,9 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
-fn start_url() -> Url {
+fn start_url(settings: &Settings) -> Url {
     let arg = std::env::args().nth(1);
-    ui::resolve_input(arg.as_deref().unwrap_or(HOME))
+    ui::resolve_input(arg.as_deref().unwrap_or(HOME), settings)
         .unwrap_or_else(|| Url::parse(HOME).expect("home url is valid"))
 }
 
@@ -1342,9 +1392,16 @@ fn main() {
         }
     };
     let waker = Waker(event_loop.create_proxy());
+    let mut store = Store::new(sylph_settings::config_dir());
+    let (settings, error) = store.load_settings();
+    if let Some(error) = error {
+        eprintln!("sylph: settings: {error}");
+    }
     let mut app = App::Starting {
         waker,
-        url: start_url(),
+        url: start_url(&settings),
+        store: Rc::new(store),
+        settings,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("sylph: {err}");

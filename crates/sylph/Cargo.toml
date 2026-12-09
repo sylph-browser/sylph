@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 sylph-layout.workspace = true
 sylph-tabs.workspace = true
+sylph-settings.workspace = true
 winit.workspace = true
 servo.workspace = true
 euclid.workspace = true

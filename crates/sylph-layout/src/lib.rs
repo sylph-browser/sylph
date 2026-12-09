@@ -114,6 +114,13 @@ impl Preset {
         Preset::ALL[(i + 1) % Preset::ALL.len()]
     }
 
+    /// The preset with this name, ignoring case.
+    pub fn from_name(name: &str) -> Option<Preset> {
+        Preset::ALL
+            .into_iter()
+            .find(|p| p.name().eq_ignore_ascii_case(name))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Preset::Breeze => "Breeze",
@@ -460,6 +467,13 @@ mod tests {
             800,
             &Metrics::default(),
         )
+    }
+
+    #[test]
+    fn presets_are_found_by_name() {
+        assert_eq!(Preset::from_name("mirror"), Some(Preset::Mirror));
+        assert_eq!(Preset::from_name("CALM"), Some(Preset::Calm));
+        assert_eq!(Preset::from_name("nope"), None);
     }
 
     #[test]

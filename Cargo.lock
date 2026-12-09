@@ -7377,6 +7377,7 @@ dependencies = [
  "rustls",
  "servo",
  "sylph-layout",
+ "sylph-settings",
  "sylph-tabs",
  "url",
  "winit",
@@ -7385,6 +7386,15 @@ dependencies = [
 [[package]]
 name = "sylph-layout"
 version = "0.1.0"
+
+[[package]]
+name = "sylph-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+]
 
 [[package]]
 name = "sylph-tabs"

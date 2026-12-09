@@ -21,6 +21,9 @@ const ICONS = {
   music: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
   game: '<rect x="3" y="8" width="18" height="10" rx="5"/><path d="M8 11v4M6 13h4M15.5 12.5v.01M17.5 14.5v.01"/>',
   split: '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M12 5.5v13"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2.5"/>',
+  spark: '<path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.5 6.5l2 2M15.5 15.5l2 2M6.5 17.5l2-2M15.5 8.5l2-2"/>',
 };
 
 const svg = (name) =>
@@ -102,7 +105,7 @@ function build(item, vertical) {
       const add = el("button", "new-tab", svg("plus") + (vertical ? "<span>New tab</span>" : ""));
       add.title = "New tab (Ctrl+T)";
       add.setAttribute("aria-label", "New tab");
-      add.addEventListener("click", () => send("new-tab"));
+      add.addEventListener("click", () => send("open-command-bar", { mode: "tab" }));
       tabs.append(add);
       return tabs;
     }
@@ -184,15 +187,15 @@ window.sylph = {
     if (key !== layoutKey) {
       layoutKey = key;
       rebuild();
+      if (commandBar) {
+        placeCommandBar();
+        reportCommandBar();
+      }
     }
     refresh();
   },
-  focusAddress() {
-    const input = document.querySelector(".address input");
-    if (input) {
-      input.focus();
-      input.select();
-    }
+  openCommandBar(data) {
+    openCommandBar(data);
   },
   blur() {
     if (document.activeElement) document.activeElement.blur();

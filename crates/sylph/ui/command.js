@@ -195,7 +195,7 @@ function openCommandBar(data) {
   });
   input.addEventListener("blur", () => closeCommandBar(false));
 
-  const blank = !data.url || data.url === "about:blank";
+  const blank = isBlank(data.url);
   if (!data.newTab && !blank) input.value = data.url;
   input.focus();
   input.select();

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connection not secure</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<main class="problem warn">
+  <div class="badge"><svg class="icon" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2"/></svg></div>
+  <h1>Connection not secure</h1>
+  <p><span class="where"></span> sent a certificate sylph can't trust. Someone could be trying to read or change what you send to this site.</p>
+  <div class="actions">
+    <button class="button primary" id="leave" type="button">Go back</button>
+  </div>
+  <details>
+    <summary>Details</summary>
+    <div>
+      <pre id="reason">${reason}</pre>
+      <p id="risk" hidden>Only continue if you know why this certificate is not trusted, for example on a local test server.</p>
+      <div class="actions"><button class="button danger" id="allow" type="button" hidden>Continue anyway</button></div>
+    </div>
+  </details>
+</main>
+<div id="bytes" hidden>${bytes}</div>
+<script>
+"use strict";
+document.querySelector(".where").textContent = location.hostname || location.href;
+document.getElementById("leave").addEventListener("click", () => {
+  if (history.length > 1) history.back();
+  else location.href = "sylph://newtab/";
+});
+const bytes = document.getElementById("bytes").textContent;
+if (bytes.length) {
+  const allow = document.getElementById("allow");
+  allow.hidden = false;
+  document.getElementById("risk").hidden = false;
+  allow.addEventListener("click", () => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "chrome:allowcert");
+    xhr.onloadend = () => location.reload(true);
+    xhr.send("${secret}&" + bytes);
+  });
+}
+</script>
+</body>
+</html>

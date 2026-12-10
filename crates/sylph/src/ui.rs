@@ -13,7 +13,7 @@ use sylph_layout::{Edge, Frame, Item, Preset, Rect, Toolbars};
 use sylph_settings::import::Source;
 
 use crate::pages::{Reach, Shared};
-use sylph_settings::{Settings, Theme, Visit};
+use sylph_settings::{Base, CustomTheme, Settings, Theme, Visit};
 use sylph_tabs::{Folder, MAX_PANES, Place, Split, Workspace};
 use url::Url;
 
@@ -54,6 +54,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "/command.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../ui/command.js"),
+    ),
+    (
+        "/themes.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../ui/themes.js"),
     ),
     (
         "/setup.js",
@@ -129,6 +134,10 @@ pub enum Command {
     /// Switches to the named layout preset.
     SetLayout(Preset),
     SetTheme(Theme),
+    /// Saves a custom theme and switches to it.
+    SaveTheme(CustomTheme),
+    DeleteTheme(String),
+    NextTheme,
     /// Imports history from another browser.
     Import(Source),
     /// Ends the first-run setup.
@@ -248,7 +257,7 @@ impl Command {
             "/open-command-bar" => Command::OpenCommandBar {
                 new_tab: query("mode").as_deref() == Some("tab"),
             },
-            "/command-bar" => {
+            "/command-bar" | "/overlay" => {
                 let number = |key: &str| query(key)?.parse::<f64>().ok().filter(|v| v.is_finite());
                 Command::OverlayRect((|| {
                     Some([number("x")?, number("y")?, number("w")?, number("h")?])
@@ -256,7 +265,22 @@ impl Command {
             }
             "/open" => Command::Open(query("to")?),
             "/layout" => Command::SetLayout(Preset::from_name(&query("name")?)?),
-            "/theme" => Command::SetTheme(Theme::from_name(&query("name")?)?),
+            "/theme" => Command::SetTheme(Theme::from_name(&query("name")?)),
+            "/save-theme" => Command::SaveTheme(CustomTheme {
+                name: query("name")?,
+                base: match query("base")?.as_str() {
+                    "light" => Base::Light,
+                    "dark" => Base::Dark,
+                    _ => return None,
+                },
+                accent: query("accent")?,
+                background: query("background")?,
+                surface: query("surface")?,
+                text: query("text")?,
+                radius: query("radius")?.parse().ok()?,
+            }),
+            "/delete-theme" => Command::DeleteTheme(query("name")?),
+            "/next-theme" => Command::NextTheme,
             "/import" => Command::Import(Source::from_name(&query("from")?)?),
             "/finish-setup" => Command::FinishSetup,
             "/forget" => Command::Forget(query("url")?),
@@ -422,8 +446,10 @@ pub struct ShellState<'a> {
     pub peek: Option<Edge>,
     /// The layout preset in use.
     pub layout: Preset,
-    /// The theme setting, and whether the shell is drawn dark.
-    pub theme: Theme,
+    /// The theme setting, the saved custom themes, and whether the shell is
+    /// drawn dark.
+    pub theme: &'a Theme,
+    pub themes: &'a [CustomTheme],
     pub dark: bool,
     /// While the first-run setup is open, the browsers history can be imported from.
     pub setup: Option<&'a [Source]>,
@@ -538,11 +564,48 @@ impl ShellState<'_> {
         }
         let _ = write!(
             out,
-            "],\"layout\":{},\"theme\":{},\"dark\":{},\"setup\":",
+            "],\"layout\":{},\"theme\":{},\"dark\":{},\"themes\":[",
             quote(&self.layout.name().to_ascii_lowercase()),
             quote(self.theme.name()),
             self.dark
         );
+        for (i, t) in self.themes.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"name\":{},\"base\":{},\"accent\":{},\"background\":{},\"surface\":{},\"text\":{},\"radius\":{}}}",
+                quote(&t.name),
+                quote(if t.base == Base::Dark {
+                    "dark"
+                } else {
+                    "light"
+                }),
+                quote(&t.accent),
+                quote(&t.background),
+                quote(&t.surface),
+                quote(&t.text),
+                t.radius
+            );
+        }
+        out.push_str("],\"themeVars\":");
+        let custom = match self.theme {
+            Theme::Custom(name) => self.themes.iter().find(|t| &t.name == name),
+            _ => None,
+        };
+        match custom {
+            Some(theme) => {
+                let vars: Vec<String> = theme
+                    .variables()
+                    .iter()
+                    .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
+                    .collect();
+                let _ = write!(out, "{{{}}}", vars.join(","));
+            }
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"setup\":");
         match self.setup {
             Some(sources) => {
                 let names: Vec<String> = sources.iter().map(|s| quote(s.name())).collect();
@@ -742,6 +805,31 @@ mod tests {
             Some(Command::SetTheme(Theme::Dark))
         );
         assert_eq!(
+            cmd("sylph://cmd/theme?name=Forest"),
+            Some(Command::SetTheme(Theme::Custom("Forest".into())))
+        );
+        assert_eq!(
+            cmd(
+                "sylph://cmd/save-theme?name=Forest&base=dark&accent=%233ccb94&background=%230f1a16&surface=%2316241f&text=%23e3efe9&radius=8"
+            ),
+            Some(Command::SaveTheme(CustomTheme {
+                name: "Forest".into(),
+                base: Base::Dark,
+                accent: "#3ccb94".into(),
+                background: "#0f1a16".into(),
+                surface: "#16241f".into(),
+                text: "#e3efe9".into(),
+                radius: 8,
+            }))
+        );
+        assert_eq!(
+            cmd(
+                "sylph://cmd/save-theme?name=x&base=pink&accent=a&background=b&surface=c&text=d&radius=1"
+            ),
+            None
+        );
+        assert_eq!(cmd("sylph://cmd/next-theme"), Some(Command::NextTheme));
+        assert_eq!(
             cmd("sylph://cmd/import?from=firefox"),
             Some(Command::Import(Source::Firefox))
         );
@@ -873,14 +961,25 @@ mod tests {
             ],
             peek: Some(Edge::Left),
             layout: Preset::Mirror,
-            theme: Theme::System,
+            theme: &Theme::Custom("Mint".into()),
+            themes: &[CustomTheme {
+                name: "Mint".into(),
+                base: Base::Light,
+                accent: "#0e8a5f".into(),
+                background: "#eef8f3".into(),
+                surface: "#ffffff".into(),
+                text: "#10241c".into(),
+                radius: 12,
+            }],
             dark: true,
             setup: Some(&[Source::Chrome, Source::Firefox]),
         }
         .to_json();
-        assert!(json.ends_with(
-            "\"layout\":\"mirror\",\"theme\":\"system\",\"dark\":true,\"setup\":{\"sources\":[\"chrome\",\"firefox\"]}}"
+        assert!(json.ends_with("\"setup\":{\"sources\":[\"chrome\",\"firefox\"]}}"));
+        assert!(json.contains(
+            "\"theme\":\"Mint\",\"dark\":true,\"themes\":[{\"name\":\"Mint\",\"base\":\"light\""
         ));
+        assert!(json.contains("\"--accent\":\"#0e8a5f\""));
         assert!(json.contains("\"peek\":\"left\",\"split\":"));
         assert!(json.contains("\"crashed\":false,\"place\":\"folder-2\",\"split\":1}],\"folders\":[{\"id\":\"folder-2\",\"name\":\"Rust \\\"docs\\\"\",\"open\":false}]"));
         assert!(json.contains("\"edge\":\"top\",\"x\":0,\"y\":0,\"w\":1280,\"h\":40"));

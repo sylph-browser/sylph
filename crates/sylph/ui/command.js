@@ -22,7 +22,13 @@ function browserActions() {
     { title: "Reload page", hint: "Ctrl+R", run: () => send("reload") },
     { title: "Toggle compact mode", hint: "Ctrl+Alt+S", run: () => send("compact") },
     { title: "Next toolbar layout", hint: "Ctrl+Shift+L", run: () => send("preset") },
+    { title: "Customize theme", run: () => setTimeout(openCustomizer) },
+    { title: "Next theme", hint: "Ctrl+Alt+T", run: () => send("next-theme") },
   ];
+  const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"], ...(state.themes || []).map((t) => [t.name, t.name])];
+  for (const [name, label] of themes) {
+    if (name !== state.theme) actions.push({ title: `Theme: ${label}`, run: () => send("theme", { name }) });
+  }
   if (state.canBack) actions.push({ title: "Go back", hint: "Alt+Left", run: () => send("back") });
   if (state.canForward) actions.push({ title: "Go forward", hint: "Alt+Right", run: () => send("forward") });
   if (tab) {

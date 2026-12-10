@@ -42,6 +42,7 @@ The address field takes a URL, a bare host such as `servo.org`, or a search, whi
 | `Ctrl+1` to `Ctrl+8`, `Ctrl+9` | Go to that tab, or to the last tab |
 | `Ctrl+Shift+L` | Switch to the next preset |
 | `Ctrl+Alt+S` | Compact mode: only the bar with the address field stays |
+| `Ctrl+Alt+T` | Switch to the next theme |
 
 ## Internal pages
 
@@ -61,10 +62,21 @@ sylph keeps `settings.toml` and `history.json` in `%APPDATA%\sylph` on Windows, 
 version = 1
 layout = "breeze"   # breeze, drift, classic, calm, mirror or layers
 compact = false
-theme = "system"    # system, light or dark
+theme = "system"    # system, light, dark or the name of a custom theme
 search = "https://duckduckgo.com/?q={query}"
 setup_done = true     # false shows the first-run setup again
+
+[[themes]]
+name = "Forest"
+base = "dark"         # light or dark: shadows, and what pages see as prefers-color-scheme
+accent = "#3ccb94"
+background = "#0f1a16"
+surface = "#16241f"
+text = "#e3efe9"
+radius = 10           # corner radius of panels in pixels, 0 to 24
 ```
+
+Custom themes are easiest to make in the theme customizer (command bar, "Customize theme"). A theme with a value sylph cannot read is skipped. A workspace with its own colour keeps it as the accent.
 
 A file sylph cannot read is renamed to `settings.toml.bad` and the defaults are used.
 

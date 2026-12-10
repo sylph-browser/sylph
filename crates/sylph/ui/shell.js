@@ -194,7 +194,9 @@ window.sylph = {
       }
     }
     refresh();
+    applyTheme();
     renderSetup();
+    refreshCustomizerState();
   },
   imported(result) {
     imported(result);

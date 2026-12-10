@@ -9,26 +9,12 @@ const WORKSPACE_ACCENTS = ["#5A5BE0", "#0E8A5F", "#D9480F", "#C2255C", "#1971C2"
 
 const activeWorkspace = () => state.workspaces.find((w) => w.id === state.workspace);
 
-// A light tint of the accent on white, for selected backgrounds.
-function tint(hex, amount) {
-  const n = parseInt(hex.slice(1), 16);
-  const mix = (c) => Math.round(255 - (255 - c) * amount);
-  return `rgb(${mix(n >> 16)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`;
-}
-
-function applyAccent() {
-  const ws = activeWorkspace();
-  if (!ws) return;
-  const root = document.documentElement.style;
-  root.setProperty("--accent", ws.accent);
-  root.setProperty("--accent-soft", tint(ws.accent, 0.1));
-}
-
 function workspaceButton(ws, index) {
   const button = el("button", "ws", svg(ws.icon in ICONS ? ws.icon : "home"));
   button.dataset.workspace = ws.id;
-  button.style.setProperty("--ws", ws.accent);
-  button.style.setProperty("--ws-soft", tint(ws.accent, 0.14));
+  const accent = accentColour(ws);
+  button.style.setProperty("--ws", accent);
+  button.style.setProperty("--ws-soft", rgba(accent, state.dark ? 0.24 : 0.14));
   button.classList.toggle("active", ws.id === state.workspace);
   const key = index < 8 ? index + 1 : index === state.workspaces.length - 1 ? 9 : null;
   button.title = key ? `${ws.name} (Alt+${key})` : ws.name;

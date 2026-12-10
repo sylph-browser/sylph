@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub mod import;
+pub mod theme;
+
+pub use theme::{Base, CustomTheme, Theme};
 
 /// The settings schema this build writes.
 pub const VERSION: u32 = 1;
@@ -19,31 +22,6 @@ pub const VERSION: u32 = 1;
 pub const HISTORY_LIMIT: usize = 500;
 
 const DEFAULT_SEARCH: &str = "https://duckduckgo.com/?q={query}";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Theme {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-impl Theme {
-    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
-
-    pub fn from_name(name: &str) -> Option<Theme> {
-        Theme::ALL.into_iter().find(|t| t.name() == name)
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Theme::System => "system",
-            Theme::Light => "light",
-            Theme::Dark => "dark",
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +35,8 @@ pub struct Settings {
     pub search: String,
     /// Whether the first-run setup has been finished or skipped.
     pub setup_done: bool,
+    /// Saved custom themes.
+    pub themes: Vec<CustomTheme>,
 }
 
 impl Default for Settings {
@@ -68,6 +48,7 @@ impl Default for Settings {
             theme: Theme::default(),
             search: DEFAULT_SEARCH.into(),
             setup_done: false,
+            themes: Vec::new(),
         }
     }
 }
@@ -84,6 +65,64 @@ impl Settings {
         template.replace("{query}", &encode(query))
     }
 
+    /// The custom theme in use, if the theme setting names a saved one.
+    pub fn custom_theme(&self) -> Option<&CustomTheme> {
+        match &self.theme {
+            Theme::Custom(name) => self.themes.iter().find(|t| &t.name == name),
+            _ => None,
+        }
+    }
+
+    /// Whether the browser is drawn dark, given whether the system is.
+    pub fn is_dark(&self, system_dark: bool) -> bool {
+        match &self.theme {
+            Theme::Dark => true,
+            Theme::Light => false,
+            Theme::System => system_dark,
+            Theme::Custom(_) => match self.custom_theme() {
+                Some(t) => t.base == Base::Dark,
+                None => system_dark,
+            },
+        }
+    }
+
+    /// Saves `theme`, replacing one of the same name, and switches to it.
+    pub fn save_theme(&mut self, theme: CustomTheme) -> Result<(), String> {
+        theme.validate()?;
+        let theme = CustomTheme {
+            name: theme.name.trim().to_owned(),
+            ..theme
+        };
+        self.theme = Theme::Custom(theme.name.clone());
+        match self.themes.iter_mut().find(|t| t.name == theme.name) {
+            Some(slot) => *slot = theme,
+            None => self.themes.push(theme),
+        }
+        Ok(())
+    }
+
+    /// Deletes a custom theme; if it was in use, the system theme takes over.
+    pub fn delete_theme(&mut self, name: &str) {
+        self.themes.retain(|t| t.name != name);
+        if self.theme == Theme::Custom(name.to_owned()) {
+            self.theme = Theme::System;
+        }
+    }
+
+    /// The names of all themes in the order a shortcut cycles through them.
+    pub fn theme_cycle(&self) -> Vec<Theme> {
+        let mut all = vec![Theme::System, Theme::Light, Theme::Dark];
+        all.extend(self.themes.iter().map(|t| Theme::Custom(t.name.clone())));
+        all
+    }
+
+    /// The theme after the current one.
+    pub fn next_theme(&self) -> Theme {
+        let all = self.theme_cycle();
+        let i = all.iter().position(|t| *t == self.theme).unwrap_or(0);
+        all[(i + 1) % all.len()].clone()
+    }
+
     /// Reads settings from TOML text, migrating older schemas.
     pub fn parse(text: &str) -> Result<Settings, String> {
         let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -94,6 +133,8 @@ impl Settings {
         if settings.version < VERSION {
             settings.version = VERSION;
         }
+        // A theme with a bad value is dropped rather than shown half-broken.
+        settings.themes.retain(|t| t.validate().is_ok());
         Ok(settings)
     }
 
@@ -278,9 +319,52 @@ mod tests {
     }
 
     #[test]
+    fn custom_themes_are_saved_and_cycled() {
+        let theme = CustomTheme {
+            name: " Forest ".into(),
+            base: Base::Dark,
+            accent: "#3ccb94".into(),
+            background: "#0f1a16".into(),
+            surface: "#16241f".into(),
+            text: "#e3efe9".into(),
+            radius: 8,
+        };
+        let mut s = Settings::default();
+        s.save_theme(theme.clone()).unwrap();
+        assert_eq!(s.theme, Theme::Custom("Forest".into()));
+        assert!(s.is_dark(false));
+        assert_eq!(s.next_theme(), Theme::System);
+
+        let again = Settings::parse(&s.to_toml()).unwrap();
+        assert_eq!(again, s);
+        assert_eq!(again.custom_theme().unwrap().radius, 8);
+
+        let broken = s.to_toml().replace("#3ccb94", "red");
+        assert!(Settings::parse(&broken).unwrap().themes.is_empty());
+
+        s.delete_theme("Forest");
+        assert_eq!(s.theme, Theme::System);
+        assert!(s.themes.is_empty());
+        assert!(
+            s.save_theme(CustomTheme {
+                name: "light".into(),
+                ..theme
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn bad_values_are_errors() {
         assert!(Settings::parse("compact = \"yes\"").is_err());
-        assert!(Settings::parse("theme = \"pink\"").is_err());
+        assert!(Settings::parse("theme = 3").is_err());
+        assert!(
+            Settings::parse(
+                "[[themes]]
+name = \"x\""
+            )
+            .is_err()
+        );
         assert!(Settings::parse("not toml at all [").is_err());
     }
 

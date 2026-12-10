@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>About sylph</title>
+<style>/*CSS*/
+main { max-width: 620px; margin: 0 auto; padding: 14vh 32px 48px; }
+.head { display: flex; align-items: center; gap: 16px; }
+.head img { width: 72px; height: 72px; }
+h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -.01em; }
+.head p { margin: 2px 0 0; color: var(--muted); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 20px; margin: 32px 0; padding: 18px 20px; border-radius: 16px; background: var(--surface); box-shadow: var(--sh), 0 0 0 1px var(--edge); }
+dt { color: var(--muted); }
+dd { margin: 0; word-break: break-all; }
+.links { display: flex; flex-wrap: wrap; gap: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="head">
+    <img src="sylph://ui/brand/mark.svg" alt="">
+    <div>
+      <h1>sylph</h1>
+      <p>A web browser built on Servo.</p>
+    </div>
+  </div>
+  <dl>
+    <dt>Version</dt><dd id="version"></dd>
+    <dt>Engine</dt><dd id="engine"></dd>
+    <dt>Settings folder</dt><dd id="config"></dd>
+    <dt>Licence</dt><dd>Mozilla Public License 2.0</dd>
+  </dl>
+  <div class="links">
+    <a href="https://github.com/sylph-browser/sylph">Source code</a>
+    <a href="https://github.com/sylph-browser/sylph/issues">Report a problem</a>
+    <a href="sylph://history/">History</a>
+  </div>
+</main>
+<script>
+"use strict";
+const DATA = /*DATA*/null || { version: "", servo: "", config: "" };
+document.getElementById("version").textContent = DATA.version;
+document.getElementById("engine").textContent = "Servo " + DATA.servo;
+document.getElementById("config").textContent = DATA.config || "Not saved";
+</script>
+</body>
+</html>

@@ -3,11 +3,12 @@
 mod chrome;
 mod engine;
 mod favicon;
+mod pages;
 mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 
 use euclid::Scale;
@@ -38,7 +39,7 @@ use engine::{Wake, Waker};
 use ui::{Command, ShellState, TabInfo};
 
 const HOME: &str = "https://servo.org";
-const NEW_TAB: &str = "about:blank";
+const NEW_TAB: &str = "sylph://newtab/";
 
 /// How close to an edge, in logical pixels, the pointer must come for a hidden
 /// bar to slide in, and how far past the bar it may wander before it hides.
@@ -99,6 +100,13 @@ struct Browser {
     history: RefCell<Vec<Visit>>,
     /// While the first-run setup is open, the browsers history can be imported from.
     setup: RefCell<Option<Vec<Source>>>,
+    /// What internal pages show, shared with the protocol handler.
+    pages: Arc<pages::Shared>,
+    /// For work done on other threads to report back.
+    sender: Sender<Command>,
+    waker: Waker,
+    /// The colour scheme last told to the webviews.
+    told_dark: Cell<Option<bool>>,
     modifiers: Cell<ModifiersState>,
     pointer: Cell<PhysicalPosition<f64>>,
     keyboard: Cell<Target>,
@@ -394,6 +402,7 @@ impl Browser {
         let (Some(shell), true) = (self.shell(), self.shell_ready.get()) else {
             return;
         };
+        self.tell_theme(None);
         let script = {
             let tabs = self.tabs.borrow();
             let active = tabs.get(self.active.get());
@@ -533,9 +542,60 @@ impl Browser {
         history.retain(|v| v.url != url);
         history.insert(0, Visit { url, title });
         history.truncate(HISTORY_LIMIT);
-        if let Err(e) = self.store.save_history(&history) {
+        self.store_history(&history);
+    }
+
+    fn store_history(&self, history: &[Visit]) {
+        if let Err(e) = self.store.save_history(history) {
             eprintln!("sylph: save history: {e}");
         }
+        self.pages.set_history(history);
+    }
+
+    /// Tells webviews whether to draw dark, so pages that follow
+    /// `prefers-color-scheme` match the browser. Only `webview` when given,
+    /// otherwise every webview if the scheme changed.
+    fn tell_theme(&self, webview: Option<&WebView>) {
+        let dark = self.dark();
+        let theme = if dark {
+            servo::Theme::Dark
+        } else {
+            servo::Theme::Light
+        };
+        if let Some(webview) = webview {
+            webview.notify_theme_change(theme);
+            return;
+        }
+        if self.told_dark.replace(Some(dark)) == Some(dark) {
+            return;
+        }
+        for tab in self.tabs.borrow().iter() {
+            tab.webview.notify_theme_change(theme);
+        }
+        if let Some(shell) = self.shell() {
+            shell.notify_theme_change(theme);
+        }
+    }
+
+    /// Looks into why a tab's page could not be reached, on another thread.
+    fn diagnose(&self, webview: &WebView) {
+        let (Some(tab), Some(url)) = (self.tab_index(webview), webview.url()) else {
+            return;
+        };
+        let Some(tab) = self.tabs.borrow().get(tab).map(|t| t.id) else {
+            return;
+        };
+        let Some(host) = url.host_str().map(str::to_owned) else {
+            return;
+        };
+        let port = url.port_or_known_default().unwrap_or(443);
+        let sender = self.sender.clone();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let reach = pages::diagnose(&host, port);
+            let _ = sender.send(Command::Diagnosed { tab, url, reach });
+            waker.wake();
+        });
     }
 
     /// Which webview is under the pointer, and the pointer in its coordinates.
@@ -615,9 +675,7 @@ impl Browser {
         let result = import::history(source).map(|visits| {
             let mut history = self.history.borrow_mut();
             let added = import::merge(&mut history, visits);
-            if let Err(e) = self.store.save_history(&history) {
-                eprintln!("sylph: save history: {e}");
-            }
+            self.store_history(&history);
             added
         });
         let json = match result {
@@ -675,6 +733,7 @@ impl Browser {
         let id = self.next_tab.get();
         self.next_tab.set(id + 1);
         webview.hide();
+        self.tell_theme(Some(&webview));
         self.strip.borrow_mut().add(id, opener);
         let index = {
             let mut tabs = self.tabs.borrow_mut();
@@ -840,6 +899,33 @@ impl Browser {
                 self.push_state();
             }
             Command::Import(source) => self.import(source),
+            Command::Forget(url) => {
+                let mut history = self.history.borrow_mut();
+                history.retain(|v| v.url != url);
+                self.store_history(&history);
+            }
+            Command::ClearHistory => {
+                let mut history = self.history.borrow_mut();
+                history.clear();
+                self.store_history(&history);
+            }
+            Command::Diagnosed { tab, url, reach } => {
+                let webview = self
+                    .tabs
+                    .borrow()
+                    .iter()
+                    .find(|t| t.id == tab)
+                    .map(|t| t.webview.clone());
+                if let Some(webview) = webview.filter(|w| w.url().as_ref() == Some(&url)) {
+                    webview.evaluate_javascript(
+                        format!(
+                            "window.sylphDiagnose && sylphDiagnose({})",
+                            ui::quote(reach.name())
+                        ),
+                        |_| {},
+                    );
+                }
+            }
             Command::FinishSetup => {
                 self.setup.replace(None);
                 self.settings.borrow_mut().setup_done = true;
@@ -1088,6 +1174,9 @@ impl WebViewDelegate for Browser {
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
         let title = title.unwrap_or_default().trim().to_owned();
+        if title == pages::UNREACHABLE_TITLE {
+            self.diagnose(&webview);
+        }
         self.with_tab(&webview, |t| t.title = title);
         self.remember(&webview);
         if self.is_active(&webview) {
@@ -1104,8 +1193,9 @@ impl WebViewDelegate for Browser {
         self.push_state();
     }
 
-    fn notify_url_changed(&self, webview: WebView, _: Url) {
+    fn notify_url_changed(&self, webview: WebView, url: Url) {
         if self.tab_index(&webview).is_some() {
+            self.pages.set_internal(webview.id(), Some(&url));
             self.remember(&webview);
             self.push_state();
         }
@@ -1238,12 +1328,25 @@ impl App {
 
         let (sender, commands) = channel();
         let shell_id = Arc::new(OnceLock::new());
+        let pages = Arc::new(pages::Shared::default());
+        if let Ok(mut data) = pages.data.lock() {
+            data.history = history.clone();
+            data.search = settings.search.clone();
+            data.version = env!("CARGO_PKG_VERSION");
+            data.servo = "0.8";
+            data.config = sylph_settings::config_dir()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+        }
         let mut protocols = ProtocolRegistry::default();
         let wake = waker.clone();
+        let waker_for_browser = waker.clone();
         protocols
             .register(
                 "sylph",
-                ui::Handler::new(sender, shell_id.clone(), move || wake.wake()),
+                ui::Handler::new(sender.clone(), shell_id.clone(), pages.clone(), move || {
+                    wake.wake()
+                }),
             )
             .map_err(|e| format!("register sylph scheme: {e:?}"))?;
 
@@ -1281,6 +1384,10 @@ impl App {
             settings: RefCell::new(settings),
             history: RefCell::new(history),
             setup: RefCell::new(setup),
+            pages,
+            sender,
+            waker: waker_for_browser,
+            told_dark: Cell::new(None),
             modifiers: Cell::new(ModifiersState::default()),
             pointer: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             keyboard: Cell::new(Target::Page),

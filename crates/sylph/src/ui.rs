@@ -11,6 +11,8 @@ use servo::protocol_handler::{
 };
 use sylph_layout::{Edge, Frame, Item, Preset, Rect, Toolbars};
 use sylph_settings::import::Source;
+
+use crate::pages::{Reach, Shared};
 use sylph_settings::{Settings, Theme, Visit};
 use sylph_tabs::{Folder, MAX_PANES, Place, Split, Workspace};
 use url::Url;
@@ -131,6 +133,15 @@ pub enum Command {
     Import(Source),
     /// Ends the first-run setup.
     FinishSetup,
+    /// Removes a page from history.
+    Forget(String),
+    ClearHistory,
+    /// Why the page in a tab could not be reached, once that is known.
+    Diagnosed {
+        tab: u64,
+        url: Url,
+        reach: Reach,
+    },
 }
 
 /// `essentials`, `loose` or `folder-<id>`, as the shell writes places.
@@ -172,6 +183,14 @@ fn place_json(place: Place) -> String {
 }
 
 impl Command {
+    /// The commands internal pages such as `sylph://history` may send.
+    pub fn parse_from_page(url: &Url) -> Option<Command> {
+        match Command::parse(url)? {
+            command @ (Command::Forget(_) | Command::ClearHistory) => Some(command),
+            _ => None,
+        }
+    }
+
     pub fn parse(url: &Url) -> Option<Command> {
         if url.scheme() != "sylph" || url.host_str() != Some("cmd") {
             return None;
@@ -240,6 +259,8 @@ impl Command {
             "/theme" => Command::SetTheme(Theme::from_name(&query("name")?)?),
             "/import" => Command::Import(Source::from_name(&query("from")?)?),
             "/finish-setup" => Command::FinishSetup,
+            "/forget" => Command::Forget(query("url")?),
+            "/clear-history" => Command::ClearHistory,
             "/resize-split" => Command::ResizeSplit(id("id")?, parse_sizes(&query("sizes")?)?),
             _ => return None,
         })
@@ -253,18 +274,31 @@ pub struct Handler {
     commands: Mutex<Sender<Command>>,
     wake: Box<dyn Fn() + Send + Sync>,
     shell: Arc<OnceLock<WebViewId>>,
+    pages: Arc<Shared>,
 }
 
 impl Handler {
     pub fn new(
         commands: Sender<Command>,
         shell: Arc<OnceLock<WebViewId>>,
+        pages: Arc<Shared>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Handler {
         Handler {
             commands: Mutex::new(commands),
             wake: Box::new(wake),
             shell,
+            pages,
+        }
+    }
+
+    fn command(&self, request: &Request, url: &Url) -> Option<Command> {
+        if self.is_from_shell(request) {
+            Command::parse(url)
+        } else if self.pages.is_internal(request.target_webview_id.as_ref()) {
+            Command::parse_from_page(url)
+        } else {
+            None
         }
     }
 
@@ -287,13 +321,17 @@ impl ProtocolHandler for Handler {
                 .iter()
                 .find(|(path, _, _)| *path == url.path())
                 .map(|(_, mime, bytes)| (*mime, bytes.to_vec())),
-            Some("cmd") if self.is_from_shell(request) => Command::parse(&url).map(|command| {
+            Some("cmd") => self.command(request, &url).map(|command| {
                 if let Ok(sender) = self.commands.lock() {
                     let _ = sender.send(command);
                 }
                 (self.wake)();
                 ("text/plain", Vec::new())
             }),
+            Some(host) => self
+                .pages
+                .render(host)
+                .map(|html| ("text/html; charset=utf-8", html)),
             _ => None,
         };
         let response = match body {
@@ -325,6 +363,9 @@ pub fn resolve_input(text: &str, settings: &Settings) -> Option<Url> {
     let text = text.trim();
     if text.is_empty() {
         return None;
+    }
+    if text.eq_ignore_ascii_case("about:sylph") {
+        return Url::parse("sylph://about/").ok();
     }
     if let Ok(url) = Url::parse(text)
         && matches!(
@@ -706,6 +747,17 @@ mod tests {
         );
         assert_eq!(cmd("sylph://cmd/import?from=opera"), None);
         assert_eq!(cmd("sylph://cmd/finish-setup"), Some(Command::FinishSetup));
+        assert_eq!(
+            cmd("sylph://cmd/forget?url=https%3A%2F%2Fa.org%2F"),
+            Some(Command::Forget("https://a.org/".into()))
+        );
+        let page = |s: &str| Command::parse_from_page(&Url::parse(s).unwrap());
+        assert_eq!(
+            page("sylph://cmd/clear-history"),
+            Some(Command::ClearHistory)
+        );
+        assert_eq!(page("sylph://cmd/finish-setup"), None);
+        assert_eq!(page("sylph://cmd/close-tab?id=1"), None);
         assert_eq!(
             cmd("sylph://cmd/open?to=servo.org"),
             Some(Command::Open("servo.org".into()))

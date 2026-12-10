@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>History</title>
+<style>/*CSS*/
+main { max-width: 760px; margin: 0 auto; padding: 56px 32px; }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+h1 { flex: 1; margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.01em; }
+.list { margin-top: 18px; border-radius: 16px; background: var(--surface); box-shadow: var(--sh), 0 0 0 1px var(--edge); overflow: hidden; }
+.row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.row + .row { border-top: 1px solid var(--edge); }
+.row:hover { background: var(--hover); }
+.row .letter { width: 30px; height: 30px; border-radius: 9px; font-size: 13px; }
+.row a { display: flex; flex: 1; flex-direction: column; min-width: 0; color: inherit; }
+.row a:hover { text-decoration: none; }
+.row a:hover b { text-decoration: underline; }
+.row b, .row small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.row b { font-weight: 500; }
+.row small { color: var(--faint); font-size: 12px; }
+.row button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--faint); opacity: 0; }
+.row:hover button, .row button:focus-visible { opacity: 1; }
+.row button:hover { background: var(--hover); color: var(--ink); }
+.empty { padding: 48px 16px; color: var(--muted); text-align: center; }
+#clear.confirm { background: var(--warn); color: #fff; box-shadow: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>History</h1>
+    <button class="button" id="clear" type="button">Clear history</button>
+  </header>
+  <label class="field">
+    <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+    <input type="search" id="filter" placeholder="Search history" autocomplete="off" aria-label="Search history">
+  </label>
+  <div class="list" id="list"></div>
+</main>
+<script>
+"use strict";
+const DATA = /*DATA*/null || { history: [] };
+let visits = DATA.history;
+
+const send = (path, params) => {
+  const url = new URL("sylph://cmd/" + path);
+  for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, v);
+  fetch(url.href).catch(() => {});
+};
+
+const COLORS = ["#5A5BE0", "#0E8A5F", "#C2410C", "#0B7FAB", "#B4237A", "#7A5AF8", "#A16207", "#2F6FDB"];
+const hash = (text) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } };
+
+function render() {
+  const query = document.getElementById("filter").value.trim().toLowerCase();
+  const shown = visits.filter((v) => !query || v.url.toLowerCase().includes(query) || v.title.toLowerCase().includes(query));
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  if (!shown.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = visits.length ? "Nothing matches your search." : "Pages you visit show up here.";
+    list.appendChild(empty);
+  }
+  for (const visit of shown) {
+    const host = hostOf(visit.url);
+    const row = document.createElement("div");
+    row.className = "row";
+    const letter = document.createElement("div");
+    letter.className = "letter";
+    letter.style.background = COLORS[hash(host) % COLORS.length];
+    letter.textContent = host[0] || "?";
+    const a = document.createElement("a");
+    a.href = visit.url;
+    const b = document.createElement("b");
+    b.textContent = visit.title || host;
+    const small = document.createElement("small");
+    small.textContent = visit.url;
+    a.append(b, small);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.title = "Remove from history";
+    remove.setAttribute("aria-label", "Remove " + (visit.title || host) + " from history");
+    remove.innerHTML = '<svg class="icon" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+    remove.addEventListener("click", () => {
+      send("forget", { url: visit.url });
+      visits = visits.filter((v) => v.url !== visit.url);
+      render();
+    });
+    row.append(letter, a, remove);
+    list.appendChild(row);
+  }
+  document.getElementById("clear").disabled = !visits.length;
+}
+
+const clear = document.getElementById("clear");
+let confirmTimer;
+clear.addEventListener("click", () => {
+  if (!clear.classList.contains("confirm")) {
+    clear.classList.add("confirm");
+    clear.textContent = "Click again to clear";
+    confirmTimer = setTimeout(() => {
+      clear.classList.remove("confirm");
+      clear.textContent = "Clear history";
+    }, 4000);
+    return;
+  }
+  clearTimeout(confirmTimer);
+  clear.classList.remove("confirm");
+  clear.textContent = "Clear history";
+  send("clear-history");
+  visits = [];
+  render();
+});
+document.getElementById("filter").addEventListener("input", render);
+render();
+</script>
+</body>
+</html>

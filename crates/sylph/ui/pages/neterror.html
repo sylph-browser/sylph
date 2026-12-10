@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Page didn't load</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<main class="problem">
+  <div class="badge"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.5 2.5 13.5 0 16M12 4c-2.5 2.5-2.5 13.5 0 16"/></svg></div>
+  <h1 id="heading">This page didn't load</h1>
+  <p id="text">Something went wrong while loading <span class="where"></span>.</p>
+  <div class="actions">
+    <button class="button primary" id="retry" type="button">Try again</button>
+  </div>
+</main>
+<script>
+"use strict";
+// Servo fills in the reason below. Connection failures are looked into by
+// the browser, which calls sylphDiagnose() with what it found.
+const host = location.hostname || location.href;
+const set = (heading, text) => {
+  document.getElementById("heading").textContent = heading;
+  const p = document.getElementById("text");
+  p.textContent = "";
+  for (const part of text.split("{host}")) {
+    if (p.childNodes.length) {
+      const where = document.createElement("span");
+      where.className = "where";
+      where.textContent = host;
+      p.appendChild(where);
+    }
+    p.appendChild(document.createTextNode(part));
+  }
+};
+const MESSAGES = {
+  "offline": ["You're offline", "sylph can't reach the internet. Check your network connection, then try again."],
+  "not-found": ["Site not found", "There is no site at {host}. Check the address for typos."],
+  "no-answer": ["Can't connect", "{host} was found, but it didn't answer. It may be down for a moment."],
+};
+window.sylphDiagnose = (kind) => {
+  if (MESSAGES[kind]) set(...MESSAGES[kind]);
+};
+document.querySelector(".where").textContent = host;
+document.getElementById("retry").addEventListener("click", () => location.reload());
+document.addEventListener("DOMContentLoaded", () => {
+  const reason = document.querySelector("plaintext").textContent.trim();
+  if (/connect|dns|lookup|resolve|refused|timed out|unreachable/i.test(reason)) {
+    set("Can't reach this site", "Looking into why {host} can't be reached…");
+    document.title = "Can't reach this site";
+  }
+});
+</script>
+<section class="problem" style="padding-top: 0"><details><summary>Details</summary><plaintext>${reason}

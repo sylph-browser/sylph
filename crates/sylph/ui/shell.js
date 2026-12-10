@@ -165,7 +165,7 @@ function refresh() {
   document.body.classList.toggle("loading", state.loading);
   const secure = state.url.startsWith("https:") || state.url.startsWith("sylph:");
   for (const input of document.querySelectorAll(".address input")) {
-    if (document.activeElement !== input) input.value = state.url === "about:blank" ? "" : state.url;
+    if (document.activeElement !== input) input.value = isBlank(state.url) ? "" : state.url;
   }
   for (const lock of document.querySelectorAll(".address .lock")) {
     lock.classList.toggle("secure", secure);

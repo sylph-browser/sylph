@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New tab</title>
+<style>/*CSS*/
+main { display: flex; flex-direction: column; align-items: center; max-width: 720px; margin: 0 auto; padding: 16vh 32px 48px; }
+.clock { font-size: 56px; font-weight: 300; letter-spacing: -.02em; line-height: 1; }
+.greeting { margin: 10px 0 28px; color: var(--muted); font-size: 16px; }
+form { width: 100%; }
+.sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; width: 100%; margin-top: 36px; }
+.site {
+  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border-radius: 14px;
+  background: var(--surface); box-shadow: var(--sh), 0 0 0 1px var(--edge); color: inherit;
+}
+.site:hover { text-decoration: none; transform: translateY(-1px); }
+.site .letter { width: 32px; height: 32px; border-radius: 10px; font-size: 14px; }
+.site span { display: flex; flex-direction: column; min-width: 0; }
+.site b, .site small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.site b { font-weight: 600; font-size: 13px; }
+.site small { color: var(--faint); font-size: 12px; }
+.hint { margin-top: 36px; color: var(--faint); font-size: 13px; }
+kbd { padding: 1px 6px; border-radius: 6px; background: var(--surface); box-shadow: 0 0 0 1px var(--edge); font: 12px/1.5 var(--font); }
+</style>
+</head>
+<body>
+<main>
+  <div class="clock" id="clock"></div>
+  <div class="greeting" id="greeting"></div>
+  <form id="search" class="field" role="search">
+    <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+    <input type="search" name="q" placeholder="Search or enter address" autocomplete="off" aria-label="Search or enter address">
+  </form>
+  <nav class="sites" id="sites" aria-label="Recently visited"></nav>
+  <p class="hint" id="hint" hidden>Press <kbd>Ctrl</kbd> <kbd>T</kbd> any time to search, open a page or run an action.</p>
+</main>
+<script>
+"use strict";
+const DATA = /*DATA*/null || { history: [], search: "https://duckduckgo.com/?q={query}" };
+
+const tick = () => {
+  const now = new Date();
+  document.getElementById("clock").textContent =
+    now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const h = now.getHours();
+  document.getElementById("greeting").textContent =
+    h < 5 ? "Up late?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+};
+tick();
+setInterval(tick, 10000);
+
+const looksLikeUrl = (text) =>
+  /^[a-z][a-z0-9+.-]*:/i.test(text) || (!/\s/.test(text) && (text.includes(".") || text.startsWith("localhost")));
+
+document.getElementById("search").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = event.target.q.value.trim();
+  if (!text) return;
+  if (looksLikeUrl(text)) {
+    location.href = /^[a-z][a-z0-9+.-]*:/i.test(text) ? text : "https://" + text;
+  } else {
+    const template = DATA.search.includes("{query}") ? DATA.search : "https://duckduckgo.com/?q={query}";
+    location.href = template.replace("{query}", encodeURIComponent(text));
+  }
+});
+
+const COLORS = ["#5A5BE0", "#0E8A5F", "#C2410C", "#0B7FAB", "#B4237A", "#7A5AF8", "#A16207", "#2F6FDB"];
+const hash = (text) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+
+// The most recent page of each site, up to eight sites.
+const sites = [];
+for (const visit of DATA.history) {
+  let host;
+  try { host = new URL(visit.url).hostname.replace(/^www\./, ""); } catch { continue; }
+  if (sites.some((s) => s.host === host)) continue;
+  sites.push({ host, url: visit.url, title: visit.title || host });
+  if (sites.length === 8) break;
+}
+const list = document.getElementById("sites");
+for (const site of sites) {
+  const a = document.createElement("a");
+  a.className = "site";
+  a.href = site.url;
+  a.title = site.title;
+  const letter = document.createElement("div");
+  letter.className = "letter";
+  letter.style.background = COLORS[hash(site.host) % COLORS.length];
+  letter.textContent = site.host[0] || "?";
+  const text = document.createElement("span");
+  const b = document.createElement("b");
+  b.textContent = site.title;
+  const small = document.createElement("small");
+  small.textContent = site.host;
+  text.append(b, small);
+  a.append(letter, text);
+  list.appendChild(a);
+}
+document.getElementById("hint").hidden = sites.length > 0;
+</script>
+</body>
+</html>

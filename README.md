@@ -43,6 +43,16 @@ The address field takes a URL, a bare host such as `servo.org`, or a search, whi
 | `Ctrl+Shift+L` | Switch to the next preset |
 | `Ctrl+Alt+S` | Compact mode: only the bar with the address field stays |
 
+## Internal pages
+
+| Address | Page |
+| --- | --- |
+| `sylph://newtab` | New tab: search and recently visited sites |
+| `sylph://history` | History, with search and removal of single pages or all of it |
+| `sylph://about` (or `about:sylph`) | Version, engine and where settings are kept |
+
+When a page fails to load, sylph shows its own error page and works out whether the computer is offline, the site does not exist or it did not answer.
+
 ## Settings
 
 sylph keeps `settings.toml` and `history.json` in `%APPDATA%\sylph` on Windows, `~/Library/Application Support/sylph` on macOS and `$XDG_CONFIG_HOME/sylph` (or `~/.config/sylph`) elsewhere. Set `SYLPH_CONFIG_DIR` to use another folder.
@@ -83,6 +93,8 @@ cargo test --workspace
 | Path | Contents |
 | --- | --- |
 | `crates/sylph` | The browser binary: window, Servo webviews, input routing and the `sylph://` scheme |
+| `crates/sylph/ui/pages` | Internal and error pages |
+| `crates/sylph/resources/servo` | Servo resource files, copied from servo-default-resources 0.8 so sylph can supply its own error pages |
 | `crates/sylph/ui` | The browser interface in HTML, CSS and JavaScript |
 | `crates/sylph-layout` | Toolbars, presets and window layout, with unit tests |
 | `crates/sylph-settings` | Settings and history files, with unit tests |

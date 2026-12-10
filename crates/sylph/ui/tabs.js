@@ -1,12 +1,15 @@
 "use strict";
 
+// Pages that stand for an empty tab: the address field stays empty for them.
+const isBlank = (url) => !url || url === "about:blank" || url === "sylph://newtab/";
+
 // Tabs in the shell: the essentials grid, folders, loose tabs, the context menu
 // and drag and drop. Loaded before shell.js, which calls renderTabs().
 
 const folderId = (place) => place.slice("folder-".length);
 
 function tabLabel(tab) {
-  const blank = !tab.url || tab.url === "about:blank";
+  const blank = isBlank(tab.url);
   const host = blank ? "" : hostOf(tab.url);
   return { blank, host, title: tab.title || host || "New tab" };
 }

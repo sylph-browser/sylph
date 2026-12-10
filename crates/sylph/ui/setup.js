@@ -135,7 +135,7 @@ function renderSetupStep() {
     }
     body.appendChild(grid);
   } else if (name === "theme") {
-    body.appendChild(el("h1", "", "Light or dark?"));
+    body.appendChild(el("h1", "", "Pick a theme"));
     body.appendChild(el("p", "setup-lead", "This colours the browser itself. Pages keep their own look."));
     const grid = el("div", "setup-grid themes");
     for (const theme of THEMES) {
@@ -143,6 +143,10 @@ function renderSetupStep() {
         `<div class="swatch"><i></i><i></i></div><b>${theme.title}</b><span>${theme.detail}</span>`,
         () => send("theme", { name: theme.name })));
     }
+    const custom = (state.themes || []).some((t) => t.name === state.theme);
+    grid.appendChild(option("theme theme-custom", custom,
+      `<div class="swatch"><i></i><i></i></div><b>Custom</b><span>${custom ? state.theme : "Your own colours"}</span>`,
+      () => openCustomizer()));
     body.appendChild(grid);
   } else if (name === "import") {
     body.appendChild(el("h1", "", "Bring your history"));
@@ -205,7 +209,7 @@ function renderSetup() {
   if (state.setup && !setup) openSetup();
   else if (!state.setup && setup) closeSetup();
   else if (setup) {
-    const key = state.layout + "|" + state.theme;
+    const key = state.layout + "|" + state.theme + "|" + (state.themes || []).length;
     if (key !== setup.key) {
       setup.key = key;
       renderSetupStep();

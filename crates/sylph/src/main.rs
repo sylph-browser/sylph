@@ -429,6 +429,7 @@ impl Browser {
             let folders: Vec<_> = strip.visible_folders().into_iter().cloned().collect();
             let panes = self.panes();
             let setup = self.setup.borrow();
+            let settings = self.settings.borrow();
             let mut frame = self.frame();
             frame.bars.extend(self.peek_bars());
             let toolbars = self.toolbars.borrow();
@@ -457,7 +458,8 @@ impl Browser {
                 panes: &panes,
                 peek: self.peek.get().filter(|_| self.compact.get()),
                 layout: self.preset.get(),
-                theme: self.settings.borrow().theme,
+                theme: &settings.theme,
+                themes: &settings.themes,
                 dark: self.dark(),
                 setup: setup.as_deref(),
             };
@@ -664,11 +666,8 @@ impl Browser {
 
     /// Whether the shell is drawn dark: the theme setting, or the system's.
     fn dark(&self) -> bool {
-        match self.settings.borrow().theme {
-            Theme::Dark => true,
-            Theme::Light => false,
-            Theme::System => self.window.theme() == Some(winit::window::Theme::Dark),
-        }
+        let system = self.window.theme() == Some(winit::window::Theme::Dark);
+        self.settings.borrow().is_dark(system)
     }
 
     fn import(&self, source: Source) {
@@ -894,7 +893,40 @@ impl Browser {
             }
             Command::SetLayout(preset) => self.apply_preset(preset),
             Command::SetTheme(theme) => {
+                let known = match &theme {
+                    Theme::Custom(name) => self
+                        .settings
+                        .borrow()
+                        .themes
+                        .iter()
+                        .any(|t| &t.name == name),
+                    _ => true,
+                };
+                if !known {
+                    return;
+                }
                 self.settings.borrow_mut().theme = theme;
+                self.save_settings();
+                self.push_state();
+            }
+            Command::SaveTheme(theme) => {
+                let saved = self.settings.borrow_mut().save_theme(theme);
+                match saved {
+                    Ok(()) => {
+                        self.save_settings();
+                        self.push_state();
+                    }
+                    Err(e) => eprintln!("sylph: theme: {e}"),
+                }
+            }
+            Command::DeleteTheme(name) => {
+                self.settings.borrow_mut().delete_theme(&name);
+                self.save_settings();
+                self.push_state();
+            }
+            Command::NextTheme => {
+                let next = self.settings.borrow().next_theme();
+                self.settings.borrow_mut().theme = next;
                 self.save_settings();
                 self.push_state();
             }
@@ -1085,6 +1117,7 @@ impl Browser {
                 None
             }
             KeyCode::KeyS if ctrl && m.alt_key() => Some(Command::ToggleCompact),
+            KeyCode::KeyT if ctrl && m.alt_key() => Some(Command::NextTheme),
             KeyCode::KeyR if ctrl => Some(Command::Reload),
             KeyCode::F5 => Some(Command::Reload),
             KeyCode::ArrowLeft if m.alt_key() => Some(Command::Back),
@@ -1288,7 +1321,7 @@ enum App {
         waker: Waker,
         url: Url,
         store: Rc<Store>,
-        settings: Settings,
+        settings: Box<Settings>,
     },
     Running(Rc<Browser>),
     Failed,
@@ -1428,7 +1461,7 @@ impl ApplicationHandler<Wake> for App {
             waker.clone(),
             url.clone(),
             store.clone(),
-            settings.clone(),
+            (**settings).clone(),
         ) {
             Ok(browser) => *self = App::Running(browser),
             Err(err) => {
@@ -1577,7 +1610,7 @@ fn main() {
         waker,
         url: start_url(&settings),
         store: Rc::new(store),
-        settings,
+        settings: Box::new(settings),
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("sylph: {err}");
